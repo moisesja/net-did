@@ -51,6 +51,9 @@ public sealed class DidKeyMethod : DidMethodBase
 
             publicKey = keyOptions.KeyType.NormalizeToCompressed(
                 keyOptions.ExistingKey.PublicKey.ToArray());
+            if ((keyOptions.KeyType is KeyType.Bls12381G1 or KeyType.Bls12381G2) &&
+                !keyOptions.KeyType.IsValidEcPoint(publicKey))
+                throw new ArgumentException("ExistingKey contains an invalid BLS public key.", nameof(options));
         }
         else
         {

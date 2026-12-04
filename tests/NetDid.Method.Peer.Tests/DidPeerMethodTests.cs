@@ -57,20 +57,45 @@ public class DidPeerMethodTests
         resolved.DidDocument!.VerificationMethod.Should().HaveCount(1);
     }
 
-    [Fact]
-    public async Task Numalgo0_WithExistingKey()
+    [Theory]
+    [InlineData(KeyType.Ed25519)]
+    [InlineData(KeyType.Bls12381G1)]
+    [InlineData(KeyType.Bls12381G2)]
+    public async Task Numalgo0_WithExistingKey(KeyType keyType)
     {
-        var keyPair = _keyGen.Generate(KeyType.Ed25519);
-        var signer = new KeyPairSigner(keyPair, _crypto);
+        using var signer = new KeyPairSigner(_keyGen.Generate(keyType), _crypto);
 
         var result = await _method.CreateAsync(new DidPeerCreateOptions
         {
             Numalgo = PeerNumalgo.Zero,
-            InceptionKeyType = KeyType.Ed25519,
+            InceptionKeyType = keyType,
             ExistingKey = signer
         });
 
         result.Did.Value.Should().StartWith("did:peer:0z");
+
+        var resolved = await _method.ResolveAsync(result.Did.Value);
+        resolved.ResolutionMetadata.Error.Should().BeNull();
+        resolved.DidDocument!.VerificationMethod![0].PublicKeyMultibase.Should().Be(signer.MultibasePublicKey);
+    }
+
+    [Theory]
+    [InlineData(KeyType.Bls12381G1, 48)]
+    [InlineData(KeyType.Bls12381G2, 96)]
+    public async Task Numalgo0_WithInvalidExistingBlsPublicKey_Throws(KeyType keyType, int publicKeyLength)
+    {
+        using var signer = new KeyPairSigner(new KeyPair
+        {
+            KeyType = keyType,
+            PublicKey = new byte[publicKeyLength],
+            PrivateKey = new byte[32]
+        }, _crypto);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => _method.CreateAsync(new DidPeerCreateOptions
+        {
+            Numalgo = PeerNumalgo.Zero,
+            ExistingKey = signer
+        }));
     }
 
     // --- Numalgo 2 ---

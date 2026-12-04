@@ -573,6 +573,11 @@ for each method.
 | **BLS12-381 G1** | BBS (BLS)      | `0xea` (public)                     | BBS+ signature verification (short signatures). Used in did:key.                               |
 | **BLS12-381 G2** | BBS (BLS)      | `0xeb` (public)                     | BBS+ signing, selective disclosure, ZKPs. Primary curve for BBS+ credentials. Used in did:key. |
 
+BLS12-381 public keys embedded in `did:key`, `did:peer:0`, and `did:peer:2` must be
+canonical compressed points in the prime-order subgroup and must exclude the identity.
+Resolution validates these keys through NetCrypto's blst backend. Creation applies the same
+validation to existing BLS keys supplied by the caller.
+
 ### 4.2 Key Generator Interface
 
 ```csharp

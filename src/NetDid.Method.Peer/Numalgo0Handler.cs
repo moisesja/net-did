@@ -29,6 +29,8 @@ internal sealed class Numalgo0Handler
             if (options.InceptionKeyType.HasValue && options.InceptionKeyType.Value != keyType)
                 throw new ArgumentException("ExistingKey.KeyType must match InceptionKeyType.");
             publicKey = keyType.NormalizeToCompressed(options.ExistingKey.PublicKey.ToArray());
+            if ((keyType is KeyType.Bls12381G1 or KeyType.Bls12381G2) && !keyType.IsValidEcPoint(publicKey))
+                throw new ArgumentException("ExistingKey contains an invalid BLS public key.", nameof(options));
         }
         else
         {

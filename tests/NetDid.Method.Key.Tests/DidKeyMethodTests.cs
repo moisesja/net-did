@@ -117,15 +117,17 @@ public class DidKeyMethodTests
 
     // --- ExistingKey path ---
 
-    [Fact]
-    public async Task Create_WithExistingKey_UsesThatKey()
+    [Theory]
+    [InlineData(KeyType.P256)]
+    [InlineData(KeyType.Bls12381G1)]
+    [InlineData(KeyType.Bls12381G2)]
+    public async Task Create_WithExistingKey_UsesThatKey(KeyType keyType)
     {
-        var keyPair = _keyGen.Generate(KeyType.P256);
-        var signer = new KeyPairSigner(keyPair, _crypto);
+        using var signer = new KeyPairSigner(_keyGen.Generate(keyType), _crypto);
 
         var result = await _method.CreateAsync(new DidKeyCreateOptions
         {
-            KeyType = KeyType.P256,
+            KeyType = keyType,
             ExistingKey = signer
         });
 
@@ -135,6 +137,25 @@ public class DidKeyMethodTests
         var resolved = await _method.ResolveAsync(result.Did.Value);
         resolved.DidDocument!.VerificationMethod![0].PublicKeyMultibase
             .Should().Be(result.DidDocument.VerificationMethod![0].PublicKeyMultibase);
+    }
+
+    [Theory]
+    [InlineData(KeyType.Bls12381G1, 48)]
+    [InlineData(KeyType.Bls12381G2, 96)]
+    public async Task Create_WithInvalidExistingBlsPublicKey_Throws(KeyType keyType, int publicKeyLength)
+    {
+        using var signer = new KeyPairSigner(new KeyPair
+        {
+            KeyType = keyType,
+            PublicKey = new byte[publicKeyLength],
+            PrivateKey = new byte[32]
+        }, _crypto);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => _method.CreateAsync(new DidKeyCreateOptions
+        {
+            KeyType = keyType,
+            ExistingKey = signer
+        }));
     }
 
     [Fact]

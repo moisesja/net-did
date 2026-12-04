@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Upgraded [NetCrypto](https://www.nuget.org/packages/NetCrypto/1.9.1) from 1.7.1 to 1.9.1,
+  bringing upstream BBS verification and private-key handling fixes. BLS12-381 DID key
+  resolution now requires canonical compressed, non-identity public keys in the prime-order
+  subgroup. `did:key` and `did:peer:0` creation now reject existing BLS keys that fail the same
+  validation. Applications using NetCrypto's provider-backed signers or in-memory key stores
+  must supply private keys in the algorithm's raw format.
+
 ## [4.0.0] - 2026-10-28
 
 **Upgrading from 3.1.0.** The major version is for one wire-format break: witnessed did:webvh DIDs.
