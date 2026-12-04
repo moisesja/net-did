@@ -144,7 +144,7 @@ public class DidUrlMapperTests
     }
 
     [Fact]
-    public async Task Resolve_LocalhostDid_ReturnsNotFoundWithoutCallingCustomClient()
+    public async Task Issue139_Resolve_LocalhostDid_ReturnsInvalidDidWithoutCallingCustomClient()
     {
         var client = new RecordingWebVhHttpClient();
         var method = new DidWebVhMethod(client);
@@ -152,7 +152,7 @@ public class DidUrlMapperTests
         var result = await method.ResolveAsync("did:webvh:QmTest:localhost");
 
         result.DidDocument.Should().BeNull();
-        result.ResolutionMetadata.Error.Should().Be("notFound");
+        result.ResolutionMetadata.Error.Should().Be("invalidDid");
         client.FetchCount.Should().Be(0);
     }
 

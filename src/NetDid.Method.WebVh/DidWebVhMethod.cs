@@ -261,8 +261,17 @@ public sealed class DidWebVhMethod : DidMethodBase
     {
         try
         {
-            // Map DID to URL
-            var logUrl = DidUrlMapper.MapToLogUrl(did);
+            Uri logUrl;
+            try
+            {
+                logUrl = DidUrlMapper.MapToLogUrl(did);
+            }
+            catch (ArgumentException ex)
+            {
+                _logger.LogWarning(ex, "Invalid did:webvh identifier {Did}", did);
+                return DidResolutionResult.InvalidDid(did);
+            }
+
             _logger.LogDebug("Resolving {Did} from {Url}", did, logUrl);
 
             // Fetch the log

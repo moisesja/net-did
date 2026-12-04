@@ -8,8 +8,10 @@ using NetDid.Core;
 using NetCrypto;
 using NetDid.Core.Exceptions;
 using NetDid.Core.Model;
+using NetDid.Core.Parsing;
 using NetDid.Method.WebVh;
 using NetDid.Method.WebVh.Model;
+using NSubstitute;
 
 namespace NetDid.Method.WebVh.Tests;
 
@@ -347,6 +349,40 @@ public class DidWebVhMethodTests
         result.DidDocument.Should().BeNull();
         result.ResolutionMetadata.Error.Should().Be("notFound");
     }
+
+    #region Issue #139 — log URL mapping failures
+
+    [Theory]
+    [InlineData("did:webvh:QmTest")]
+    [InlineData("did:webvh:QmTest::docs")]
+    [InlineData("did:webvh:QmTest:example.com%3A65536")]
+    [InlineData("did:webvh:QmTest:example.com:docs::issuer")]
+    public async Task Issue139_Resolve_InvalidMethodIdentifier_ReturnsInvalidDidBeforeFetch(string did)
+    {
+        DidParser.IsValid(did).Should().BeTrue();
+        var httpClient = Substitute.For<IWebVhHttpClient>();
+        var method = new DidWebVhMethod(httpClient);
+
+        var result = await method.ResolveAsync(did);
+
+        result.DidDocument.Should().BeNull();
+        result.ResolutionMetadata.Error.Should().Be("invalidDid");
+        httpClient.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Issue139_Resolve_FetchArgumentException_ReturnsNotFound()
+    {
+        var method = new DidWebVhMethod(new ThrowingWebVhHttpClient(
+            _ => new ArgumentException("The fetch failed.")));
+
+        var result = await method.ResolveAsync("did:webvh:QmTest:example.com");
+
+        result.DidDocument.Should().BeNull();
+        result.ResolutionMetadata.Error.Should().Be("notFound");
+    }
+
+    #endregion
 
     // ================================================================
     // UPDATE TESTS

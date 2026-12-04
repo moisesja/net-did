@@ -1257,8 +1257,8 @@ well-known placeholder string (`{SCID}`) that stands in for the real SCID during
 
 ### 7.6 Resolve
 
-1. Transform the DID to an HTTPS URL: `did:webvh:<SCID>:<domain>` → `https://<domain>/.well-known/did.jsonl` (or path-based for non-root DIDs). Reject loopback, unspecified, link-local, private, unique-local, and other non-public IP literals.
-2. Resolve the host and fetch `did.jsonl` via HTTP. The default transport vets every resolved address and pins the connection to a vetted public address so DNS rebinding cannot create a second, unchecked resolution. It rejects the entire answer set if any address is non-public, does not use a forward proxy, and does not follow redirects. A custom `IWebVhHttpClient` is responsible for enforcing an equivalent egress policy.
+1. Transform the DID to an HTTPS URL: `did:webvh:<SCID>:<domain>` → `https://<domain>/.well-known/did.jsonl` (or path-based for non-root DIDs). Reject loopback, unspecified, link-local, private, unique-local, and other non-public IP literals. If URL mapper validation rejects the DID, return `invalidDid` before fetching (issue #139).
+2. Resolve the host and fetch `did.jsonl` via HTTP. The default transport vets every resolved address and pins the connection to a vetted public address so DNS rebinding cannot create a second, unchecked resolution. It rejects the entire answer set if any address is non-public, does not use a forward proxy, and does not follow redirects. A custom `IWebVhHttpClient` is responsible for enforcing an equivalent egress policy. Return `notFound` when the log is missing.
 3. Parse each JSON Lines entry sequentially.
 4. Validate the genesis entry by independently reconstructing both hashes: restore the SCID as the
    preliminary `versionId` and verify the published genesis entry hash, then restore `{SCID}` in all
