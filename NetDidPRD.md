@@ -1288,10 +1288,19 @@ well-known placeholder string (`{SCID}`) that stands in for the real SCID during
    output must add them; serializing them in ordinary did:webvh resolution output is the
    interoperability behavior shared by all six pinned DIF vector implementations (issue #136),
    rather than an overstated independent materialization MUST.
-   Resolution metadata exposes `scid` from the verified genesis entry and numeric `versionNumber`
-   from the selected validated entry (issue #137). Both are available without requesting the log,
-   and historical resolution reports the ordinal of the requested version. The DID URL dereferencer
-   carries the fields through when it returns a DID Document with content metadata.
+   The shared `DidDocumentMetadata` record uses typed, optional properties for the supported
+   did:webvh metadata. `Scid` exposes the verified genesis `scid` specified by
+   [did:webvh v1.0 Read (Resolve)](https://identity.foundation/didwebvh/v1.0/#read-resolve).
+   `VersionNumber` exposes the selected entry's one-based ordinal as numeric `versionNumber`, a
+   non-normative interoperability extension emitted by five of the six pinned DIF reference
+   implementations (issue #137). [The current DID Resolution draft](https://www.w3.org/TR/did-resolution/#metadata-structure)
+   permits numbers, and [DID Core 1.0 §7.3](https://www.w3.org/TR/did-1.0/#metadata-structure)
+   excludes them. The specified `ttl` representation remains an unsigned decimal string if
+   supported. Creation returns the same SCID and ordinal `1` for its genesis entry. Resolution
+   uses the selected validated entry, including for historical or deactivated DIDs, without
+   requiring the caller to request the log. Full-document dereferencing carries both fields into
+   content metadata. Unset method-specific properties are omitted from JSON and the metadata
+   dictionary. Existing common properties retain their existing null serialization behavior.
 10. When `DidResolutionOptions.IncludeLog == true`, also surface the validated resolution scope as
    `Artifacts["did.jsonl"]` (UTF-8 JSONL) and `Artifacts["log.entries"]`
    (`IReadOnlyList<LogEntry>`). Latest resolution returns the complete fetched log after complete

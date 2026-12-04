@@ -250,7 +250,9 @@ public sealed class DidWebVhMethod : DidMethodBase
             {
                 Created = finalEntry.VersionTime,
                 VersionId = finalEntry.VersionId,
-                VersionTime = finalEntry.VersionTime
+                VersionTime = finalEntry.VersionTime,
+                Scid = scid,
+                VersionNumber = finalEntry.VersionNumber
             },
             Artifacts = artifacts
         };

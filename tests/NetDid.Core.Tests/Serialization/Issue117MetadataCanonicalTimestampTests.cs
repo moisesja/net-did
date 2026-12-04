@@ -116,4 +116,18 @@ public class Issue117MetadataCanonicalTimestampTests
         json.Should().Contain("\"versionTime\":\"2026-07-10T12:00:00.9Z\"");
         dict["versionTime"].Should().Be("2026-07-10T12:00:00.9Z");
     }
+
+    [Fact]
+    public void Issue137_UnsetWebVhProperties_AreOmittedAndExistingNullMetadataIsPreserved()
+    {
+        var metadata = new DidDocumentMetadata();
+
+        var json = JsonSerializer.SerializeToElement(metadata);
+        var properties = metadata.ToPropertyDictionary();
+
+        json.TryGetProperty(nameof(DidDocumentMetadata.Scid), out _).Should().BeFalse();
+        json.TryGetProperty(nameof(DidDocumentMetadata.VersionNumber), out _).Should().BeFalse();
+        json.GetProperty(nameof(DidDocumentMetadata.Updated)).ValueKind.Should().Be(JsonValueKind.Null);
+        properties.Should().BeEmpty();
+    }
 }
