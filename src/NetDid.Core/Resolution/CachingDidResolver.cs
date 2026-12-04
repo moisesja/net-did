@@ -30,13 +30,16 @@ public sealed class CachingDidResolver : IDidResolver
 
     public async Task<DidResolutionResult> ResolveAsync(string did, DidResolutionOptions? options = null, CancellationToken ct = default)
     {
-        if (options?.VersionNumber is not null && !SupportsVersionNumber(did))
+        if (options?.VersionNumber is not null)
         {
             if (!DidParser.IsValid(did))
                 return DidResolutionResult.InvalidDid(did);
-            return CanResolve(did)
-                ? DidResolutionResult.InvalidOptions(did)
-                : DidResolutionResult.MethodNotSupported(did);
+            if (!SupportsVersionNumber(did))
+            {
+                return CanResolve(did)
+                    ? DidResolutionResult.InvalidOptions(did)
+                    : DidResolutionResult.MethodNotSupported(did);
+            }
         }
 
         var cacheKey = ComputeCacheKey(did, options);

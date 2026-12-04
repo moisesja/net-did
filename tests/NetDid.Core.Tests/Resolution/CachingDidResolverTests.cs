@@ -217,6 +217,7 @@ public class CachingDidResolverTests
         (await unsupported.ResolveAsync(did, options)).ResolutionMetadata.Error.Should().Be("invalidOptions");
         (await unsupported.ResolveAsync("invalid", options)).ResolutionMetadata.Error.Should().Be("invalidDid");
         (await unsupported.ResolveAsync("did:unknown:123", options)).ResolutionMetadata.Error.Should().Be("methodNotSupported");
+        legacy.DidNotReceive().SupportsVersionNumber("invalid");
         await legacy.DidNotReceiveWithAnyArgs().ResolveAsync(default!, default, default);
     }
 
