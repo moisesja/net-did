@@ -14,6 +14,12 @@ public sealed class DefaultDidUrlDereferencer : IDidUrlDereferencer
     private const string VersionIdParameter = "versionId";
     private const string VersionTimeParameter = "versionTime";
     private const string VersionNumberParameter = "versionNumber";
+    private const string ServiceParameter = "service";
+    private const string ServiceTypeParameter = "serviceType";
+    private const string RelativeRefParameter = "relativeRef";
+
+    private static readonly string[] SingleValuedQueryParameters =
+        [VersionIdParameter, VersionTimeParameter, VersionNumberParameter, ServiceParameter, ServiceTypeParameter, RelativeRefParameter];
 
     private readonly IDidResolver _resolver;
 
@@ -29,13 +35,13 @@ public sealed class DefaultDidUrlDereferencer : IDidUrlDereferencer
 
         var accept = options?.Accept ?? DidContentTypes.JsonLd;
         var queryParams = ParseQueryString(parsed.Query, out var duplicateNames);
+        if (duplicateNames.Overlaps(SingleValuedQueryParameters))
+            return DidUrlDereferencingResult.Error("invalidOptions");
+
         var versionId = queryParams.GetValueOrDefault(VersionIdParameter);
         var versionTime = queryParams.GetValueOrDefault(VersionTimeParameter);
-        if (duplicateNames.Contains(VersionIdParameter) || duplicateNames.Contains(VersionTimeParameter)
-            || duplicateNames.Contains(VersionNumberParameter) || (versionId is not null && versionTime is not null))
-        {
+        if (versionId is not null && versionTime is not null)
             return DidUrlDereferencingResult.Error("invalidOptions");
-        }
 
         int? versionNumber = null;
         if (queryParams.TryGetValue(VersionNumberParameter, out var ordinal))
@@ -66,7 +72,7 @@ public sealed class DefaultDidUrlDereferencer : IDidUrlDereferencer
         var doc = resolution.DidDocument;
 
         // Step 2a: Service endpoint selection by service id (§7.2 service query)
-        if (queryParams.TryGetValue("service", out var serviceId))
+        if (queryParams.TryGetValue(ServiceParameter, out var serviceId))
         {
             var service = FindServiceById(doc, serviceId);
             if (service is null)
@@ -76,7 +82,7 @@ public sealed class DefaultDidUrlDereferencer : IDidUrlDereferencer
         }
 
         // Step 2b: Service endpoint selection by service type
-        if (queryParams.TryGetValue("serviceType", out var serviceType))
+        if (queryParams.TryGetValue(ServiceTypeParameter, out var serviceType))
         {
             var matchingServices = FindServicesByType(doc, serviceType);
             if (matchingServices.Count == 0)
@@ -86,7 +92,7 @@ public sealed class DefaultDidUrlDereferencer : IDidUrlDereferencer
             if (accept == "text/uri-list")
             {
                 var path = parsed.Path;
-                var relativeRef = queryParams.GetValueOrDefault("relativeRef");
+                var relativeRef = queryParams.GetValueOrDefault(RelativeRefParameter);
                 var fragment = parsed.Fragment;
                 var allUris = new List<string>();
 
@@ -255,7 +261,7 @@ public sealed class DefaultDidUrlDereferencer : IDidUrlDereferencer
         if (accept == "text/uri-list")
         {
             var path = parsed.Path;
-            var relativeRef = queryParams.GetValueOrDefault("relativeRef");
+            var relativeRef = queryParams.GetValueOrDefault(RelativeRefParameter);
             var fragment = parsed.Fragment;
 
             if (service.ServiceEndpoint.IsUri)

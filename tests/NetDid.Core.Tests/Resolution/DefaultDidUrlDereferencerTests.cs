@@ -1435,6 +1435,47 @@ public class DefaultDidUrlDereferencerTests
             Arg.Any<CancellationToken>());
     }
 
+    [Theory]
+    [InlineData("service=missing&service=linked-domain")]
+    [InlineData("service=missing&%73ervice=linked-domain")]
+    [InlineData("serviceType=Missing&serviceType=LinkedDomains")]
+    [InlineData("serviceType=Missing&service%54ype=LinkedDomains")]
+    [InlineData("service=linked-domain&relativeRef=first&relativeRef=second")]
+    [InlineData("service=linked-domain&relativeRef=first&relative%52ef=second")]
+    [InlineData("versionNumber=1&service=missing&service=linked-domain")]
+    public async Task Issue159_Dereference_RejectsRepeatedServiceParametersBeforeResolve(string query)
+    {
+        const string did = "did:example:123";
+        _resolver.SupportsVersionNumber(did).Returns(true);
+        SetupResolverSuccess(CreateDocWithVmAndService());
+        var options = new DidUrlDereferencingOptions { Accept = "text/uri-list" };
+
+        var result = await _dereferencer.DereferenceAsync($"{did}?{query}", options);
+
+        result.DereferencingMetadata.Error.Should().Be("invalidOptions");
+        result.ContentStream.Should().BeNull();
+        await _resolver.DidNotReceiveWithAnyArgs().ResolveAsync(default!, default, default);
+        _resolver.DidNotReceiveWithAnyArgs().SupportsVersionNumber(default!);
+    }
+
+    [Fact]
+    public async Task Issue159_Dereference_UnknownDuplicateKeepsValidOrdinalAndService()
+    {
+        const string did = "did:example:123";
+        _resolver.SupportsVersionNumber(did).Returns(true);
+        SetupResolverSuccess(CreateDocWithVmAndService());
+        var options = new DidUrlDereferencingOptions { Accept = "text/uri-list" };
+
+        var result = await _dereferencer.DereferenceAsync(
+            $"{did}?versionNumber=1&service=linked-domain&extra=first&%65xtra=second", options);
+
+        result.DereferencingMetadata.Error.Should().BeNull();
+        result.ContentStream.Should().Be("https://example.com/");
+        await _resolver.Received(1).ResolveAsync(did,
+            Arg.Is<DidResolutionOptions>(resolution => resolution.VersionNumber == 1),
+            Arg.Any<CancellationToken>());
+    }
+
     private sealed class LegacyResolver : IDidResolver
     {
         public int ResolveCalls { get; private set; }
