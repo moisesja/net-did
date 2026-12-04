@@ -132,6 +132,7 @@ public class CachingDidResolverTests
     {
         const string did = "did:webvh:example:example.com";
         var doc = new DidDocument { Id = new Did(did) };
+        _inner.SupportsVersionNumber(did).Returns(true);
         _inner.ResolveAsync(did, Arg.Any<DidResolutionOptions>(), Arg.Any<CancellationToken>())
             .Returns(call =>
             {
@@ -158,6 +159,74 @@ public class CachingDidResolverTests
         (await resolver.ResolveAsync(did, first)).DocumentMetadata!.VersionNumber.Should().Be(1);
 
         await _inner.Received(4).ResolveAsync(did, Arg.Any<DidResolutionOptions>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task Issue159_ResolveAsync_KeepsDelimiterContainingOptionsDistinct()
+    {
+        const string did = "did:example:123";
+        var document = new DidDocument { Id = new Did(did) };
+        var first = new DidResolutionOptions { Accept = "a|b", VersionId = "c" };
+        var second = new DidResolutionOptions { Accept = "a", VersionId = "b|c" };
+        var third = new DidResolutionOptions { Accept = "a", VersionId = "b", VersionTime = "c|" };
+        var fourth = new DidResolutionOptions { Accept = "a", VersionId = "b|c", IncludeLog = true };
+        var options = new[] { first, second, third, fourth };
+        for (var index = 0; index < options.Length; index++)
+        {
+            var versionNumber = index + 1;
+            _inner.ResolveAsync(did, options[index], Arg.Any<CancellationToken>())
+                .Returns(new DidResolutionResult
+                {
+                    DidDocument = document,
+                    DocumentMetadata = new DidDocumentMetadata { VersionNumber = versionNumber },
+                    ResolutionMetadata = new DidResolutionMetadata()
+                });
+        }
+
+        var resolver = new CachingDidResolver(_inner, _cache);
+        for (var index = 0; index < options.Length; index++)
+        {
+            (await resolver.ResolveAsync(did, options[index])).DocumentMetadata!.VersionNumber
+                .Should().Be(index + 1);
+        }
+
+        (await resolver.ResolveAsync(did, first)).DocumentMetadata!.VersionNumber.Should().Be(1);
+        await _inner.Received(options.Length)
+            .ResolveAsync(did, Arg.Any<DidResolutionOptions>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task Issue159_ResolveAsync_RejectsUnsupportedOrdinalBeforeUsingSharedCache()
+    {
+        const string did = "did:example:123";
+        var options = new DidResolutionOptions { VersionNumber = 1 };
+        _inner.SupportsVersionNumber(did).Returns(true);
+        _inner.ResolveAsync(did, options, Arg.Any<CancellationToken>())
+            .Returns(new DidResolutionResult
+            {
+                DidDocument = new DidDocument { Id = new Did(did) },
+                ResolutionMetadata = new DidResolutionMetadata()
+            });
+        var supporting = new CachingDidResolver(_inner, _cache);
+        (await supporting.ResolveAsync(did, options)).DidDocument.Should().NotBeNull();
+
+        var legacy = Substitute.For<IDidResolver>();
+        legacy.CanResolve(did).Returns(true);
+        var unsupported = new CachingDidResolver(legacy, _cache);
+
+        (await unsupported.ResolveAsync(did, options)).ResolutionMetadata.Error.Should().Be("invalidOptions");
+        (await unsupported.ResolveAsync("invalid", options)).ResolutionMetadata.Error.Should().Be("invalidDid");
+        (await unsupported.ResolveAsync("did:unknown:123", options)).ResolutionMetadata.Error.Should().Be("methodNotSupported");
+        await legacy.DidNotReceiveWithAnyArgs().ResolveAsync(default!, default, default);
+    }
+
+    [Fact]
+    public void Issue159_CacheDiscriminator_DistinguishesEmptyAndNullAccept()
+    {
+        var unspecified = new DidResolutionOptions { Accept = null! };
+        var empty = new DidResolutionOptions { Accept = string.Empty };
+
+        unspecified.GetCacheDiscriminator().Should().NotBe(empty.GetCacheDiscriminator());
     }
 
     #endregion

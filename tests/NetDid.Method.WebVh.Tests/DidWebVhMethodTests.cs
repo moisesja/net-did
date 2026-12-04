@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using DataProofsDotnet.DataIntegrity;
 using AwesomeAssertions;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
 using NetCid;
 using NetDid.Core;
@@ -3689,10 +3690,12 @@ public class DidWebVhMethodTests
     }
 
     [Theory]
-    [InlineData(false, 2)]
-    [InlineData(true, 1)]
+    [InlineData(false, 2, null)]
+    [InlineData(true, 1, null)]
+    [InlineData(false, 2, 2)]
+    [InlineData(true, 1, 1)]
     public async Task Issue137_Resolve_DeactivatedDidReportsSelectedVersionMetadata(
-        bool historical, int expectedVersionNumber)
+        bool historical, int expectedVersionNumber, int? ordinal)
     {
         var (method, httpClient) = CreateMethod();
         var signer = CreateEd25519Signer();
@@ -3709,7 +3712,9 @@ public class DidWebVhMethodTests
         });
         httpClient.SetLogResponse(DidUrlMapper.MapToLogUrl(did),
             Encoding.UTF8.GetBytes((string)deactivated.Artifacts![DidWebVhArtifacts.DidJsonl]));
-        var options = historical ? new DidResolutionOptions { VersionId = created.Metadata!.VersionId } : null;
+        var options = ordinal is not null
+            ? new DidResolutionOptions { VersionNumber = ordinal }
+            : historical ? new DidResolutionOptions { VersionId = created.Metadata!.VersionId } : null;
 
         var resolved = await method.ResolveAsync(did, options);
 
@@ -3722,6 +3727,14 @@ public class DidWebVhMethodTests
         metadata.Deactivated.Should().BeTrue();
         metadata.Scid.Should().Be(did.Split(':')[2]);
         metadata.VersionNumber.Should().Be(expectedVersionNumber);
+
+        if (historical && ordinal is not null)
+        {
+            var dereferenced = await new DefaultDidUrlDereferencer(method)
+                .DereferenceAsync($"{did}?versionNumber={ordinal}");
+            dereferenced.ContentMetadata.Should().Contain("deactivated", true)
+                .And.Contain("versionNumber", ordinal.Value);
+        }
     }
 
     [Fact]
@@ -4128,6 +4141,8 @@ public class DidWebVhMethodTests
     [Theory]
     [InlineData("versionNumber=1")]
     [InlineData("version%4Eumber=%31")]
+    [InlineData("versionNumber=01")]
+    [InlineData("versionNumber=0000000000000000000000000000000000000001")]
     public async Task Issue159_Dereference_SelectsHistoricalDocumentByOrdinal(string query)
     {
         var (method, _, did, entries) = await CreateIssue159HistoryAsync();
@@ -4147,39 +4162,14 @@ public class DidWebVhMethodTests
     }
 
     [Theory]
-    [InlineData("versionNumber")]
-    [InlineData("versionNumber=")]
-    [InlineData("versionNumber=0")]
-    [InlineData("versionNumber=-1")]
-    [InlineData("versionNumber=%2B1")]
-    [InlineData("versionNumber=1%00")]
-    [InlineData("versionNumber=1.0")]
-    [InlineData("versionNumber=2147483648")]
-    [InlineData("versionNumber=1&versionNumber=1")]
-    [InlineData("versionNumber=1&version%4Eumber=2")]
-    [InlineData("versionNumber=1&versionId=")]
-    [InlineData("versionNumber=1&versionTime=2000-01-01T00:00:00Z")]
-    public async Task Issue159_Dereference_RejectsInvalidOrdinalOptionsBeforeResolve(string query)
-    {
-        var resolver = Substitute.For<IDidResolver>();
-        const string did = "did:webvh:example:example.com";
-        resolver.ResolveAsync(did, Arg.Any<DidResolutionOptions>(), Arg.Any<CancellationToken>())
-            .Returns(DidResolutionResult.NotFound(did));
-        var dereferencer = new DefaultDidUrlDereferencer(resolver);
-
-        var result = await dereferencer.DereferenceAsync($"{did}?{query}");
-
-        result.DereferencingMetadata.Error.Should().Be("invalidOptions");
-        await resolver.DidNotReceiveWithAnyArgs().ResolveAsync(default!, default, default);
-    }
-
-    [Fact]
-    public async Task Issue159_Dereference_ReportsMissingOrdinal()
+    [InlineData(3)]
+    [InlineData(int.MaxValue)]
+    public async Task Issue159_Dereference_ReportsMissingOrdinal(int requestedOrdinal)
     {
         var (method, _, did, _) = await CreateIssue159HistoryAsync();
         var dereferencer = new DefaultDidUrlDereferencer(method);
 
-        var result = await dereferencer.DereferenceAsync($"{did}?versionNumber=3");
+        var result = await dereferencer.DereferenceAsync($"{did}?versionNumber={requestedOrdinal}");
 
         result.DereferencingMetadata.Error.Should().Be("notFound");
     }
@@ -4205,7 +4195,9 @@ public class DidWebVhMethodTests
     [InlineData(int.MinValue, null, null)]
     [InlineData(1, "", null)]
     [InlineData(1, null, "2026-01-01T00:00:00Z")]
-    public async Task Issue159_Resolve_RejectsInvalidOrdinalOptionsBeforeFetch(int ordinal, string? versionId, string? versionTime)
+    [InlineData(null, "1-identifier", "2026-01-01T00:00:00Z")]
+    [InlineData(null, "", "")]
+    public async Task Issue159_Resolve_RejectsInvalidVersionOptionsBeforeFetch(int? ordinal, string? versionId, string? versionTime)
     {
         var httpClient = Substitute.For<IWebVhHttpClient>();
         var method = new DidWebVhMethod(httpClient) { Clock = _clock };
@@ -4224,6 +4216,24 @@ public class DidWebVhMethodTests
 
         result.ResolutionMetadata.Error.Should().Be("invalidOptions");
         await httpClient.DidNotReceiveWithAnyArgs().FetchDidLogAsync(default!, default);
+    }
+
+    [Theory]
+    [InlineData("versionId")]
+    [InlineData("versionTime")]
+    public async Task Issue159_Dereference_EmptyLegacySelectorStaysNotFoundAfterCachingHead(string selector)
+    {
+        var (method, _, did, _) = await CreateIssue159HistoryAsync();
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var resolver = new CachingDidResolver(new CompositeDidResolver([method]), cache);
+        var dereferencer = new DefaultDidUrlDereferencer(resolver);
+        var requestedUrl = $"{did}?{selector}=";
+
+        (await dereferencer.DereferenceAsync(requestedUrl)).DereferencingMetadata.Error
+            .Should().Be("notFound");
+        (await dereferencer.DereferenceAsync(did)).ContentMetadata.Should().Contain("versionNumber", 2);
+        (await dereferencer.DereferenceAsync(requestedUrl)).DereferencingMetadata.Error
+            .Should().Be("notFound");
     }
 
     [Fact]
@@ -4245,18 +4255,90 @@ public class DidWebVhMethodTests
         failure.Message.Should().Contain("must have version number 2");
     }
 
+    [Theory]
+    [InlineData("?versionNumber=1&service=agent", "https://first.example.com/agent/")]
+    [InlineData("?versionNumber=1#agent", "https://first.example.com/agent/")]
+    [InlineData("/whois?versionNumber=1", "https://first.example.com/whois/")]
+    [InlineData("/asset?versionNumber=1", "https://first.example.com/files/asset")]
+    public async Task Issue159_Dereference_UsesResourcesFromSelectedVersion(string suffix, string expectedUri)
+    {
+        var (method, _, did, _) = await CreateIssue159HistoryAsync();
+        var dereferencer = new DefaultDidUrlDereferencer(method);
+        var options = new DidUrlDereferencingOptions { Accept = "text/uri-list" };
+
+        var historical = await dereferencer.DereferenceAsync(did + suffix, options);
+        var current = await dereferencer.DereferenceAsync(did + suffix.Replace("versionNumber=1", "versionNumber=2"), options);
+
+        historical.DereferencingMetadata.Error.Should().BeNull();
+        current.DereferencingMetadata.Error.Should().BeNull();
+        ReadEndpoint(historical.ContentStream).Should().Be(expectedUri);
+        ReadEndpoint(current.ContentStream).Should().Be(expectedUri.Replace("first.example.com", "head.example.com"));
+    }
+
+    private static string? ReadEndpoint(object? resource) =>
+        resource is Service service ? service.ServiceEndpoint.Uri : (string?)resource;
+
+    [Fact]
+    public async Task Issue159_Dereference_ForwardsOrdinalThroughCachedCompositeAndManager()
+    {
+        var (method, _, did, _) = await CreateIssue159HistoryAsync();
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        IDidResolver[] resolvers = [new CachingDidResolver(new CompositeDidResolver([method]), cache), new DidManager([method])];
+
+        foreach (var resolver in resolvers)
+        {
+            var dereferencer = new DefaultDidUrlDereferencer(resolver);
+            var historical = await dereferencer.DereferenceAsync($"{did}?versionNumber=1");
+
+            historical.DereferencingMetadata.Error.Should().BeNull();
+            historical.ContentMetadata.Should().Contain("versionNumber", 1);
+        }
+    }
+
     private async Task<(DidWebVhMethod Method, MockWebVhHttpClient HttpClient, string Did,
         IReadOnlyList<LogEntry> Entries)> CreateIssue159HistoryAsync()
     {
         var (method, httpClient) = CreateMethod();
         var signer = CreateEd25519Signer();
-        var created = await method.CreateAsync(new DidWebVhCreateOptions { Domain = "example.com", UpdateKey = signer });
+        var services = new Service[]
+        {
+            new()
+            {
+                Id = "#agent", Type = "Agent",
+                ServiceEndpoint = ServiceEndpointValue.FromUri("https://first.example.com/agent/")
+            },
+            new()
+            {
+                Id = "#files", Type = "relativeRef",
+                ServiceEndpoint = ServiceEndpointValue.FromUri("https://first.example.com/files/")
+            },
+            new()
+            {
+                Id = "#whois", Type = "LinkedVerifiablePresentation",
+                ServiceEndpoint = ServiceEndpointValue.FromUri("https://first.example.com/whois/")
+            }
+        };
+        var created = await method.CreateAsync(new DidWebVhCreateOptions
+        {
+            Domain = "example.com",
+            UpdateKey = signer,
+            Services = services
+        });
         var did = created.Did.Value;
         var updated = await method.UpdateAsync(did, new DidWebVhUpdateOptions
         {
             SigningKey = signer,
             CurrentLogContent = Encoding.UTF8.GetBytes((string)created.Artifacts![DidWebVhArtifacts.DidJsonl]),
-            NewDocument = created.DidDocument with { AlsoKnownAs = ["https://example.com/new"] }
+            NewDocument = created.DidDocument with
+            {
+                AlsoKnownAs = ["https://example.com/new"],
+                Service = services.Select(service => new Service
+                {
+                    Id = service.Id,
+                    Type = service.Type,
+                    ServiceEndpoint = ServiceEndpointValue.FromUri($"https://head.example.com/{service.Id[1..]}/")
+                }).ToArray()
+            }
         });
         var log = Encoding.UTF8.GetBytes((string)updated.Artifacts![DidWebVhArtifacts.DidJsonl]);
         httpClient.SetLogResponse(DidUrlMapper.MapToLogUrl(did), log);

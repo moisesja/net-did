@@ -146,7 +146,8 @@ public sealed class DidWebVhMethod : DidMethodBase
         DidMethodCapabilities.Update |
         DidMethodCapabilities.Deactivate |
         DidMethodCapabilities.ServiceEndpoints |
-        DidMethodCapabilities.History;
+        DidMethodCapabilities.History |
+        DidMethodCapabilities.VersionNumber;
 
     /// <summary>
     /// did:webvh requires an Ed25519 update key (see <see cref="DidWebVhCreateOptions.UpdateKey"/>).
@@ -279,8 +280,9 @@ public sealed class DidWebVhMethod : DidMethodBase
                 return DidResolutionResult.InvalidDid(did);
             }
 
-            if (options?.VersionNumber is { } versionNumber
-                && (versionNumber <= 0 || options.VersionId is not null || options.VersionTime is not null))
+            if (options is { VersionId: not null, VersionTime: not null }
+                || (options?.VersionNumber is { } versionNumber
+                    && (versionNumber <= 0 || options.VersionId is not null || options.VersionTime is not null)))
             {
                 return DidResolutionResult.InvalidOptions(did);
             }

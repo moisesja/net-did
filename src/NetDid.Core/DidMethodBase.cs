@@ -47,6 +47,8 @@ public abstract class DidMethodBase : IDidMethod, IDidResolver
         var method = DidParser.ExtractMethod(did);
         if (method != MethodName)
             return DidResolutionResult.MethodNotSupported(did);
+        if (options?.VersionNumber is not null && !Capabilities.HasFlag(DidMethodCapabilities.VersionNumber))
+            return DidResolutionResult.InvalidOptions(did);
         return await ResolveCoreAsync(did, options, ct);
     }
 
@@ -65,6 +67,9 @@ public abstract class DidMethodBase : IDidMethod, IDidResolver
     }
 
     public bool CanResolve(string did) => DidParser.ExtractMethod(did) == MethodName;
+
+    public bool SupportsVersionNumber(string did) =>
+        CanResolve(did) && Capabilities.HasFlag(DidMethodCapabilities.VersionNumber);
 
     protected abstract Task<DidCreateResult> CreateCoreAsync(DidCreateOptions options, CancellationToken ct);
     protected abstract Task<DidResolutionResult> ResolveCoreAsync(string did, DidResolutionOptions? options, CancellationToken ct);

@@ -297,6 +297,20 @@ public class DidEthrMethodTests
         factory.DidNotReceive().GetOrCreate(Arg.Any<EthereumNetworkConfig>());
     }
 
+    [Fact]
+    public async Task Issue159_UnsupportedOrdinal_ReturnsInvalidOptionsWithoutRpc()
+    {
+        var factory = Substitute.For<IEthereumRpcClientFactory>();
+        var method = new DidEthrMethod(factory, [SepoliaConfig], new DefaultKeyGenerator());
+
+        var result = await method.ResolveAsync(
+            "did:ethr:sepolia:0x001d3f1ef827552ae1114027bd3ecf1f086ba0f9",
+            new DidResolutionOptions { VersionNumber = 5 });
+
+        result.ResolutionMetadata.Error.Should().Be("invalidOptions");
+        factory.DidNotReceive().GetOrCreate(Arg.Any<EthereumNetworkConfig>());
+    }
+
     [Theory]
     [InlineData("0")]
     [InlineData("18446744073709551615")]

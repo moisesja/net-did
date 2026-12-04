@@ -1370,22 +1370,82 @@ public class DefaultDidUrlDereferencerTests
         result.ContentStream.Should().BeNull();
     }
 
-    #region Issue #159 — method-specific option forwarding
+    #region Issue #159 — version selectors
 
-    [Fact]
-    public async Task Issue159_Dereference_DoesNotForwardOrdinalForOtherMethods()
+    [Theory]
+    [InlineData("versionNumber")]
+    [InlineData("versionNumber=")]
+    [InlineData("versionNumber=0")]
+    [InlineData("versionNumber=-1")]
+    [InlineData("versionNumber=%2B1")]
+    [InlineData("versionNumber=1%00")]
+    [InlineData("versionNumber=1.0")]
+    [InlineData("versionNumber=2147483648")]
+    [InlineData("versionNumber=1&versionNumber=1")]
+    [InlineData("versionNumber=1&version%4Eumber=2")]
+    [InlineData("versionNumber=1&versionId=")]
+    [InlineData("versionNumber=1&versionTime=2000-01-01T00:00:00Z")]
+    [InlineData("versionId=first&versionId=second")]
+    [InlineData("versionId=first&vers%69onId=")]
+    [InlineData("versionTime=&versionTime=2000-01-01T00:00:00Z")]
+    [InlineData("versionId=first&versionTime=1999-01-01T00:00:00Z")]
+    [InlineData("versionTime=1999-01-01T00:00:00Z&versionId")]
+    public async Task Issue159_Dereference_RejectsInvalidVersionOptionsBeforeResolve(string query)
     {
         const string did = "did:example:123";
-        var resolver = Substitute.For<IDidResolver>();
-        resolver.ResolveAsync(did, Arg.Any<DidResolutionOptions>(), Arg.Any<CancellationToken>())
-            .Returns(DidResolutionResult.NotFound(did));
+        _resolver.SupportsVersionNumber(did).Returns(true);
+
+        var result = await _dereferencer.DereferenceAsync($"{did}?{query}");
+
+        result.DereferencingMetadata.Error.Should().Be("invalidOptions");
+        await _resolver.DidNotReceiveWithAnyArgs().ResolveAsync(default!, default, default);
+    }
+
+    [Fact]
+    public async Task Issue159_Dereference_RejectsUnsupportedOrdinalBeforeResolve()
+    {
+        const string did = "did:example:123";
+        var resolver = new LegacyResolver();
         var dereferencer = new DefaultDidUrlDereferencer(resolver);
 
-        var result = await dereferencer.DereferenceAsync($"{did}?versionNumber=0&versionNumber=1");
+        var unsupported = await dereferencer.DereferenceAsync($"{did}?versionNumber=1");
+        unsupported.DereferencingMetadata.Error.Should().Be("invalidOptions");
+        resolver.ResolveCalls.Should().Be(0);
+
+        var unversioned = await dereferencer.DereferenceAsync(did);
+        unversioned.DereferencingMetadata.Error.Should().Be("notFound");
+        resolver.ResolveCalls.Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData("versionNumber=01", 1)]
+    [InlineData("version%4Eumber=2147483647", int.MaxValue)]
+    public async Task Issue159_Dereference_ForwardsOrdinalToAnOptedInCustomResolver(string query, int ordinal)
+    {
+        const string did = "did:example:123";
+        _resolver.SupportsVersionNumber(did).Returns(true);
+        _resolver.ResolveAsync(did, Arg.Any<DidResolutionOptions>(), Arg.Any<CancellationToken>())
+            .Returns(DidResolutionResult.NotFound(did));
+
+        var result = await _dereferencer.DereferenceAsync($"{did}?{query}");
 
         result.DereferencingMetadata.Error.Should().Be("notFound");
-        await resolver.Received(1).ResolveAsync(did, Arg.Is<DidResolutionOptions>(options => options.VersionNumber == null),
+        await _resolver.Received(1).ResolveAsync(did,
+            Arg.Is<DidResolutionOptions>(options => options.VersionNumber == ordinal),
             Arg.Any<CancellationToken>());
+    }
+
+    private sealed class LegacyResolver : IDidResolver
+    {
+        public int ResolveCalls { get; private set; }
+        public bool CanResolve(string did) => true;
+
+        public Task<DidResolutionResult> ResolveAsync(
+            string did, DidResolutionOptions? options = null, CancellationToken ct = default)
+        {
+            ResolveCalls++;
+            return Task.FromResult(DidResolutionResult.NotFound(did));
+        }
     }
 
     #endregion
