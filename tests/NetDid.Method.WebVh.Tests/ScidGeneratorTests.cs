@@ -6,6 +6,8 @@ namespace NetDid.Method.WebVh.Tests;
 
 public class ScidGeneratorTests
 {
+    internal const string KnownScid = "QmSFSmtvxAXzZMWWsgdV6qyixGP4gXgqCfzMt9fEppvcZh";
+
     [Fact]
     public void ComputeScid_KnownAnswer_ProducesBareSha256Multihash()
     {
@@ -16,7 +18,7 @@ public class ScidGeneratorTests
         var scid2 = ScidGenerator.ComputeScid(json);
 
         scid1.Should().Be(scid2);
-        scid1.Should().Be("QmSFSmtvxAXzZMWWsgdV6qyixGP4gXgqCfzMt9fEppvcZh");
+        scid1.Should().Be(KnownScid);
         AssertBareSha256Multihash(
             scid1,
             "3a19595e2aeb5359506c33aa88654a4991d5a0d92e7f985e986f9c9e2c114a2c");

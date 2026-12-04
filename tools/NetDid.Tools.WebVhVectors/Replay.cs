@@ -8,14 +8,18 @@ using NetDid.Method.WebVh;
 namespace NetDid.Tools.WebVhVectors;
 
 /// <summary>
-/// Serves one vector's committed artifacts in place of the network. The did:webvh resolve path does
-/// no DNS, TLS or wall-clock read — all of that lives inside <c>DefaultWebVhHttpClient</c> — so
-/// substituting this client makes replay fully offline and deterministic.
+/// Serves one vector's committed artifacts from disk without DNS or TLS.
+/// The resolver still uses its clock for timestamp validation.
 /// </summary>
 public sealed class FileWebVhHttpClient(string vectorDirectory) : IWebVhHttpClient
 {
+    public bool LogFetchAttempted { get; private set; }
+
     public Task<byte[]?> FetchDidLogAsync(Uri logUrl, CancellationToken ct = default)
-        => Read("did.jsonl", ct);
+    {
+        LogFetchAttempted = true;
+        return Read("did.jsonl", ct);
+    }
 
     public Task<byte[]?> FetchWitnessFileAsync(Uri witnessUrl, CancellationToken ct = default)
         => Read("did-witness.json", ct);
@@ -62,6 +66,7 @@ public sealed class CapturingLogger : ILogger<DidWebVhMethod>
 public sealed record ReplayOutcome
 {
     public required string Did { get; init; }
+    public required bool LogFetchAttempted { get; init; }
     /// <summary>Null when resolution succeeded.</summary>
     public string? Error { get; init; }
     /// <summary>Resolver diagnostics explaining <see cref="Error"/>, when it was raised.</summary>
@@ -81,7 +86,8 @@ public static class Replay
     public static async Task<ReplayOutcome> ResolveAsync(string vectorDir, string did, string? versionId)
     {
         var logger = new CapturingLogger();
-        var method = new DidWebVhMethod(new FileWebVhHttpClient(vectorDir), logger);
+        var client = new FileWebVhHttpClient(vectorDir);
+        var method = new DidWebVhMethod(client, logger);
 
         DidResolutionResult result;
         try
@@ -99,17 +105,27 @@ public static class Replay
             return new ReplayOutcome
             {
                 Did = did,
+                LogFetchAttempted = client.LogFetchAttempted,
                 Error = "THREW:" + ex.GetType().Name,
                 Diagnostics = [.. logger.Messages, ex.ToString()],
             };
         }
 
         if (result.ResolutionMetadata.Error is { } error)
-            return new ReplayOutcome { Did = did, Error = error, Diagnostics = logger.Messages };
+        {
+            return new ReplayOutcome
+            {
+                Did = did,
+                LogFetchAttempted = client.LogFetchAttempted,
+                Error = error,
+                Diagnostics = logger.Messages,
+            };
+        }
 
         return new ReplayOutcome
         {
             Did = did,
+            LogFetchAttempted = client.LogFetchAttempted,
             Diagnostics = logger.Messages,
             Envelope = ToEnvelope(result),
         };

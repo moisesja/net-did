@@ -1,5 +1,18 @@
 # Lessons
 
+- At a method-specific resolver boundary, retain useful diagnostics with a capped, syntax-validated
+  wire identifier and trusted library-owned reasons. Framework exception messages are a separate
+  input source, even when nearby mapper code uses constants. For internationalized host tests,
+  percent-encode the input and prove it passes generic DID parsing so the host validator runs.
+  (PR #156, review round 2.)
+
+- For an identifier rejection test, keep every component other than the one under test valid.
+  A malformed SCID can prevent the resolver from reaching a domain or path rule. A transport
+  control should prove that a conforming identifier reaches the injected client. Compare method
+  syntax and URL transformation rules before treating a reclassified exception as full identifier
+  conformance. Record the tested head and updated verification counts after syncing branches.
+  (PR #156, review round 1.)
+
 - When a resolution change follows a method-specific example, compare the full metadata prose
   with the generic DID Core and current DID Resolution rules. Document divergences, migration
   signals, and the evidence for each behavior. Check Create and dereferencing alongside latest

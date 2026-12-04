@@ -8,6 +8,8 @@ namespace NetDid.Method.WebVh.Tests;
 
 public class DidWebCompatibilityTests
 {
+    private const string RootDid = $"did:webvh:{ScidGeneratorTests.KnownScid}:example.com";
+
     [Fact]
     public void ToDidWeb_RootDid_Converts()
     {
@@ -25,7 +27,7 @@ public class DidWebCompatibilityTests
     [Fact]
     public void GenerateDidJson_ContainsAlsoKnownAs()
     {
-        var didWebVh = "did:webvh:QmTest:example.com";
+        var didWebVh = RootDid;
         var doc = new DidDocument
         {
             Id = new Did(didWebVh),
@@ -57,7 +59,7 @@ public class DidWebCompatibilityTests
     [Fact]
     public void Issue136_GenerateDidJson_AddsImplicitServicesBesideDeploymentPath()
     {
-        var didWebVh = "did:webvh:QmTest:example.com:users:alice";
+        var didWebVh = RootDid + ":users:alice";
         var document = new DidDocument { Id = new Did(didWebVh) };
 
         var generated = DidDocumentSerializer.Deserialize(
@@ -76,7 +78,7 @@ public class DidWebCompatibilityTests
     [Fact]
     public void Issue136_GenerateDidJson_ImplicitServicesPreserveEncodedPort()
     {
-        var didWebVh = "did:webvh:QmTest:example.com%3A8443";
+        var didWebVh = RootDid + "%3A8443";
         var document = new DidDocument { Id = new Did(didWebVh) };
 
         var generated = DidDocumentSerializer.Deserialize(
@@ -92,7 +94,7 @@ public class DidWebCompatibilityTests
     [Fact]
     public void Issue136_GenerateDidJson_ExplicitAbsoluteServicesOverrideImplicitDefaults()
     {
-        var didWebVh = "did:webvh:QmTest:example.com";
+        var didWebVh = RootDid;
         var document = new DidDocument
         {
             Id = new Did(didWebVh),
@@ -136,7 +138,7 @@ public class DidWebCompatibilityTests
     [Fact]
     public void Issue136_GenerateDidJson_BareConventionalIdsOverrideAndCanonicalize()
     {
-        var didWebVh = "did:webvh:QmTest:example.com";
+        var didWebVh = RootDid;
         var document = new DidDocument
         {
             Id = new Did(didWebVh),

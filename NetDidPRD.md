@@ -1230,7 +1230,9 @@ The genesis entry uses a two-pass algorithm to resolve the inherent circularity:
 is derived from the entry, but the entry contains the SCID. The did:webvh spec defines a
 well-known placeholder string (`{SCID}`) that stands in for the real SCID during the first pass.
 
-1. Generate an Ed25519 key pair (the "update key").
+1. Generate an Ed25519 key pair (the "update key"). Validate the deployment domain and path
+   with the same location rules used for resolution (§7.6). Canonicalize the encoded port separator
+   to `%3A` before constructing the template. Validate the final published DID before signing.
 2. Build the initial DID Document with desired verification methods and services. Use the
    literal placeholder `{SCID}` everywhere the SCID would appear (the DID `id` field,
    verification method `id` and `controller` values, etc.).
@@ -1257,8 +1259,8 @@ well-known placeholder string (`{SCID}`) that stands in for the real SCID during
 
 ### 7.6 Resolve
 
-1. Transform the DID to an HTTPS URL: `did:webvh:<SCID>:<domain>` → `https://<domain>/.well-known/did.jsonl` (or path-based for non-root DIDs). Reject loopback, unspecified, link-local, private, unique-local, and other non-public IP literals.
-2. Resolve the host and fetch `did.jsonl` via HTTP. The default transport vets every resolved address and pins the connection to a vetted public address so DNS rebinding cannot create a second, unchecked resolution. It rejects the entire answer set if any address is non-public, does not use a forward proxy, and does not follow redirects. A custom `IWebVhHttpClient` is responsible for enforcing an equivalent egress policy.
+1. Validate the bare DID using the [did:webvh v1.0 identifier rules](https://identity.foundation/didwebvh/v1.0/#method-specific-identifier) and transform it to HTTPS (issue #139). The SCID must be a 46-character bare base58btc SHA-256 multihash with a 32-byte digest. Validate the raw DNS name and optional `%3A` or `%3a` port separator followed by 1–5 ASCII digits. After one percent-decoding pass, normalize the DNS host through .NET `IdnMapping` with STD3 naming rules, enforce DNS label and name length limits, and reject IP literals, localhost, and non-DNS URL authorities. The runtime’s IDNA compatibility mappings can differ from strict IDNA2008 character handling. Require the decimal port to be 1–65535. Validate and percent-decode each deployment path segment once, reject empty segments, dots, separators, and leading or trailing whitespace, then percent-encode the validated segment for the URL. NetDid also rejects decoded controls, ASCII spaces, and reserved delimiters such as `?`, `#`, and `%` in paths. The same mapper validates log, witness, and implicit resource URLs. Update applies this validation before signing when producing the parallel did:web document. Leave the requested DID text intact for log verification. If initial mapping rejects the identifier, return `invalidDid` before any fetch. Log the original encoded DID capped at 256 characters and a library-owned reason. Richer resolution error metadata is tracked in #123.
+2. Resolve the host and fetch `did.jsonl` via HTTP. The default transport vets every resolved address and pins the connection to a vetted public address so DNS rebinding cannot create a second, unchecked resolution. It rejects the entire answer set if any address is non-public, does not use a forward proxy, and does not follow redirects. A custom `IWebVhHttpClient` is responsible for enforcing an equivalent egress policy. Return `notFound` when the log is missing.
 3. Parse each JSON Lines entry sequentially.
 4. Validate the genesis entry by independently reconstructing both hashes: restore the SCID as the
    preliminary `versionId` and verify the published genesis entry hash, then restore `{SCID}` in all

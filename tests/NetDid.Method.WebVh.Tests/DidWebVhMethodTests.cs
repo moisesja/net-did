@@ -3,14 +3,17 @@ using System.Text;
 using System.Text.Json;
 using DataProofsDotnet.DataIntegrity;
 using AwesomeAssertions;
+using Microsoft.Extensions.Logging;
 using NetCid;
 using NetDid.Core;
 using NetCrypto;
 using NetDid.Core.Exceptions;
 using NetDid.Core.Model;
+using NetDid.Core.Parsing;
 using NetDid.Core.Resolution;
 using NetDid.Method.WebVh;
 using NetDid.Method.WebVh.Model;
+using NSubstitute;
 
 namespace NetDid.Method.WebVh.Tests;
 
@@ -280,7 +283,7 @@ public class DidWebVhMethodTests
     {
         var (method, _) = CreateMethod();
 
-        var result = await method.ResolveAsync("did:webvh:QmNotExist:example.com");
+        var result = await method.ResolveAsync($"did:webvh:{Issue139Scid}:example.com");
 
         result.DidDocument.Should().BeNull();
         result.ResolutionMetadata.Error.Should().Be("notFound");
@@ -328,7 +331,7 @@ public class DidWebVhMethodTests
         using var cts = new CancellationTokenSource();
         cts.Cancel();
 
-        var act = () => method.ResolveAsync("did:webvh:QmNotExist:example.com", options: null, cts.Token);
+        var act = () => method.ResolveAsync($"did:webvh:{Issue139Scid}:example.com", options: null, cts.Token);
 
         await act.Should().ThrowAsync<OperationCanceledException>();
     }
@@ -343,11 +346,115 @@ public class DidWebVhMethodTests
             _ => new TaskCanceledException("The request was canceled due to the configured HttpClient.Timeout.",
                 new TimeoutException())));
 
-        var result = await method.ResolveAsync("did:webvh:QmNotExist:example.com");
+        var result = await method.ResolveAsync($"did:webvh:{Issue139Scid}:example.com");
 
         result.DidDocument.Should().BeNull();
         result.ResolutionMetadata.Error.Should().Be("notFound");
     }
+
+    #region Issue #139 — log URL mapping failures
+
+    // The SHA-256 multihash from ScidGeneratorTests' known-answer genesis.
+    private const string Issue139Scid = ScidGeneratorTests.KnownScid;
+
+    [Theory]
+    [InlineData($"did:webvh:{Issue139Scid}", "A did:webvh identifier requires a domain.")]
+    [InlineData($"did:webvh:{Issue139Scid}::docs", "The did:webvh domain must contain at least two encoded DNS labels.")]
+    [InlineData($"did:webvh:{Issue139Scid}:example.com%3A65536", "A did:webvh port must contain one to five digits and be between 1 and 65535.")]
+    [InlineData($"did:webvh:{Issue139Scid}:example.com:docs::issuer", "The did:webvh path must contain nonempty encoded segments.")]
+    [InlineData($"did:webvh:{Issue139Scid}:example.com:docs%20issuer", "The did:webvh path contains a disallowed segment.")]
+    public async Task Issue139_Resolve_InvalidMethodIdentifier_ReturnsInvalidDidBeforeFetch(string did, string reason)
+    {
+        DidParser.IsValid(did).Should().BeTrue();
+        var httpClient = Substitute.For<IWebVhHttpClient>();
+        var logger = Substitute.For<ILogger<DidWebVhMethod>>();
+        var method = new DidWebVhMethod(httpClient, logger);
+
+        var result = await method.ResolveAsync(did);
+
+        result.DidDocument.Should().BeNull();
+        result.ResolutionMetadata.Error.Should().Be("invalidDid");
+        httpClient.ReceivedCalls().Should().BeEmpty();
+        var warning = ReadInvalidDidWarning(logger);
+        warning["Did"].Should().Be(did);
+        warning["Reason"].Should().Be(reason);
+    }
+
+    [Fact]
+    public async Task Issue139_Resolve_InvalidIdentifier_CapsTheLoggedDid()
+    {
+        var did = $"did:webvh:{new string('A', 300)}:example.com";
+        DidParser.IsValid(did).Should().BeTrue();
+        var httpClient = Substitute.For<IWebVhHttpClient>();
+        var logger = Substitute.For<ILogger<DidWebVhMethod>>();
+        var method = new DidWebVhMethod(httpClient, logger);
+
+        var result = await method.ResolveAsync(did);
+
+        result.ResolutionMetadata.Error.Should().Be("invalidDid");
+        httpClient.ReceivedCalls().Should().BeEmpty();
+        var warning = ReadInvalidDidWarning(logger);
+        warning["Did"].Should().Be(did[..253] + "...");
+        warning["Reason"].Should().Be("A did:webvh SCID must be a 46-character base58btc SHA-256 multihash.");
+    }
+
+    private static IReadOnlyDictionary<string, object?> ReadInvalidDidWarning(ILogger<DidWebVhMethod> logger)
+    {
+        var log = logger.ReceivedCalls().Should().ContainSingle().Which.GetArguments();
+        log[0].Should().Be(LogLevel.Warning);
+        log[3].Should().BeNull();
+        var state = log[2].Should().BeAssignableTo<IReadOnlyList<KeyValuePair<string, object?>>>().Which;
+        return state.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("QmTest", "example.com")]
+    [InlineData("", "example.com")]
+    [InlineData("%7BSCID%7D", "example.com")]
+    [InlineData(Issue139Scid, "issuer")]
+    [InlineData(Issue139Scid, "issuer%2Eexample")]
+    [InlineData(Issue139Scid, "issuer..example")]
+    [InlineData(Issue139Scid, "iss_uer.example")]
+    [InlineData(Issue139Scid, "-issuer.example")]
+    [InlineData(Issue139Scid, "192.0.2.1")]
+    [InlineData(Issue139Scid, "8.8.8.8")]
+    [InlineData(Issue139Scid, "8.8.8.8%3A8080")]
+    [InlineData(Issue139Scid, "example.com%3A000443")]
+    [InlineData(Issue139Scid, "example.com%3A%38%34%34%33")]
+    [InlineData(Issue139Scid, "example.com:documents%E2%80%83")]
+    public async Task Issue139_Resolve_IdentifierOutsideWebVhGrammar_DoesNotFetch(string scid, string location)
+    {
+        var httpClient = Substitute.For<IWebVhHttpClient>();
+        var method = new DidWebVhMethod(httpClient);
+
+        var result = await method.ResolveAsync($"did:webvh:{scid}:{location}");
+
+        result.DidDocument.Should().BeNull();
+        result.ResolutionMetadata.Error.Should().Be("invalidDid");
+        httpClient.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Issue139_Resolve_FetchException_ReturnsNotFound(bool uriFormatException)
+    {
+        Exception failure = uriFormatException
+            ? new UriFormatException("The fetch failed.")
+            : new ArgumentException("The fetch failed.");
+        var httpClient = Substitute.For<IWebVhHttpClient>();
+        var logUrl = new Uri("https://example.com/.well-known/did.jsonl");
+        httpClient.FetchDidLogAsync(logUrl).Returns(Task.FromException<byte[]?>(failure));
+        var method = new DidWebVhMethod(httpClient);
+
+        var result = await method.ResolveAsync($"did:webvh:{Issue139Scid}:example.com");
+
+        result.DidDocument.Should().BeNull();
+        result.ResolutionMetadata.Error.Should().Be("notFound");
+        await httpClient.Received(1).FetchDidLogAsync(logUrl);
+    }
+
+    #endregion
 
     // ================================================================
     // UPDATE TESTS
@@ -1175,15 +1282,10 @@ public class DidWebVhMethodTests
         var logUrl = DidUrlMapper.MapToLogUrl(realDid);
         httpClient.SetLogResponse(logUrl, Encoding.UTF8.GetBytes(logContent));
 
-        // Resolve with a DIFFERENT SCID — same domain, wrong SCID
-        // Both DIDs map to the same URL, but the document inside has the real DID
-        var wrongDid = realDid.Replace(
-            DidUrlMapper.ExtractScid(realDid),
-            "zWrongScid12345");
-
-        // The wrong SCID maps to the same URL, so the HTTP client returns the same log
-        var wrongLogUrl = DidUrlMapper.MapToLogUrl(wrongDid);
-        httpClient.SetLogResponse(wrongLogUrl, Encoding.UTF8.GetBytes(logContent));
+        // Use a syntactically valid SCID from a different genesis to exercise log binding.
+        var wrongDid = $"did:webvh:{ScidGeneratorTests.KnownScid}:example.com";
+        wrongDid.Should().NotBe(realDid);
+        DidUrlMapper.MapToLogUrl(wrongDid).Should().Be(logUrl);
 
         var resolveResult = await method.ResolveAsync(wrongDid);
         resolveResult.DidDocument.Should().BeNull();

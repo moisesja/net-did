@@ -13,7 +13,7 @@ Resolution recomputes the SCID and every entry hash (`LogChainValidator.cs:136-1
 | Happy-path logs accepted | 88 | 73 accepted, 15 rejected |
 | Happy-path exact match | 73 | 0 match, 73 diverge |
 | Negative vectors rejected | 21 | 21 rejected, 0 **accepted** |
-| Negative error code matches | 21 | 1 match, 20 differ |
+| Negative error code matches | 21 | 11 match, 10 differ |
 
 ## A. Hash / wire-format conformance
 
@@ -90,23 +90,25 @@ Each row is one root cause. `Cases` counts the (scenario × implementation) repl
 
 Two independent axes. **Rejected** is the security-relevant question — did we refuse the malicious input at all. **Code** is the conformance question — did we refuse it with the error the suite specifies. Our resolver's vocabulary is `invalidDid` / `methodNotSupported` / `notFound` / `invalidDidLog` / `witnessValidationFailed`; the suite specifies `invalidDid` / `invalidProof` / `invalidParameters`.
 
+URL-only vectors can have a placeholder or malformed SCID as well as a malformed location. Their results establish error-code behavior. The resolver tests also use valid SCIDs to isolate domain, port, and path rules. For committed-log rows, `(no fetch)` means the resolver never requested the log from the file-backed client.
+
 | Scenario | Input | Expected | Actual | Rejected | Code |
 |---|---|---|---|---|---|
 | `negative-cross-did-witness-replay` | committed log | `invalidDid` | `witnessValidationFailed` | yes | differ |
 | `negative-did-key-body-fragment-mismatch` | committed log | `invalidProof` | `invalidDidLog` | yes | differ |
 | `negative-duplicate-witness-ids` | committed log | `invalidParameters` | `invalidDidLog` | yes | differ |
 | `negative-fragment-leaks-into-domain` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `invalidDid` | yes | match |
-| `negative-lowercase-pct-port-ip` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `notFound` | yes | differ |
-| `negative-path-traversal-did` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `notFound` | yes | differ |
-| `negative-pct-encoded-ip-host` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `notFound` | yes | differ |
-| `negative-pct-encoded-ip-host` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `notFound` | yes | differ |
-| `negative-pct-encoded-ip-host` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `notFound` | yes | differ |
-| `negative-pct-encoded-traversal` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `notFound` | yes | differ |
-| `negative-pct-encoded-traversal` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `notFound` | yes | differ |
-| `negative-pct-encoded-traversal` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `notFound` | yes | differ |
-| `negative-portable-scid-swap` | committed log | `invalidDid` | `invalidDidLog` | yes | differ |
+| `negative-lowercase-pct-port-ip` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `invalidDid` | yes | match |
+| `negative-path-traversal-did` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `invalidDid` | yes | match |
+| `negative-pct-encoded-ip-host` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `invalidDid` | yes | match |
+| `negative-pct-encoded-ip-host` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `invalidDid` | yes | match |
+| `negative-pct-encoded-ip-host` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `invalidDid` | yes | match |
+| `negative-pct-encoded-traversal` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `invalidDid` | yes | match |
+| `negative-pct-encoded-traversal` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `invalidDid` | yes | match |
+| `negative-pct-encoded-traversal` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `invalidDid` | yes | match |
+| `negative-portable-scid-swap` | committed log (no fetch) | `invalidDid` | `invalidDid` | yes | match |
 | `negative-pre-rotation-omit-updatekeys` | committed log | `invalidParameters` | `invalidDidLog` | yes | differ |
-| `negative-scid-mismatch-genesis` | committed log | `invalidDid` | `invalidDidLog` | yes | differ |
+| `negative-scid-mismatch-genesis` | committed log (no fetch) | `invalidDid` | `invalidDid` | yes | match |
 | `negative-unknown-method-version` | committed log | `invalidDid` | `invalidDidLog` | yes | differ |
 | `negative-versiontime-future` | committed log | `invalidDid` | `invalidDidLog` | yes | differ |
 | `negative-versiontime-non-monotonic` | committed log | `invalidDid` | `invalidDidLog` | yes | differ |
@@ -114,24 +116,14 @@ Two independent axes. **Rejected** is the security-relevant question — did we 
 | `negative-wrong-cryptosuite` | committed log | `invalidProof` | `invalidDidLog` | yes | differ |
 | `negative-zero-witness-threshold` | committed log | `invalidParameters` | `invalidDidLog` | yes | differ |
 
-### Rejected, but with a different error code (20)
+### Rejected, but with a different error code (10)
 
 | Scenario | Expected | Ours | Resolver diagnostic |
 |---|---|---|---|
 | `negative-cross-did-witness-replay` | `invalidDid` | `witnessValidationFailed` | `Resolving did:webvh:QmU9s4GUNrt8SM9CCCTejsbZj583dXQWUduG1QnWaHbrzS:example.com from https://example.com/.well-known/did.jsonl` |
 | `negative-did-key-body-fragment-mismatch` | `invalidProof` | `invalidDidLog` | `DID log contains invalid did:webvh data for did:webvh:Qmdxt11AjZewCNXX69bpEDobgjySeZ7eFwjf4tgpF6p2Dg:example.com :: FormatException: did:webvh log entry contains malformed content. :: JsonException: Verification method '…` |
 | `negative-duplicate-witness-ids` | `invalidParameters` | `invalidDidLog` | `DID log contains invalid did:webvh data for did:webvh:QmRYjUsnhRqEyLAdZhWGf48Qzfwc1o3nrTkJeGXGMhrEXf:example.com :: FormatException: did:webvh log entry contains malformed content. :: JsonException: Verification method '…` |
-| `negative-lowercase-pct-port-ip` | `invalidDid` | `notFound` | `Resolution failed for did:webvh:Qm0000000000000000000000000000000000000000000000:127.0.0.1%3a8080 :: ArgumentException: Invalid did:webvh domain — non-public host '127.0.0.1': did:webvh:Qm00000000000000000000000000000000…` |
-| `negative-path-traversal-did` | `invalidDid` | `notFound` | `Resolution failed for did:webvh:Qm0000000000000000000000000000000000000000000000:example.com:..:..:admin :: ArgumentException: Invalid did:webvh — traversal path segment '..': did:webvh:Qm00000000000000000000000000000000…` |
-| `negative-pct-encoded-ip-host` | `invalidDid` | `notFound` | `Resolution failed for did:webvh:Qm0000000000000000000000000000000000000000000000:127%2E0%2E0%2E1 :: ArgumentException: Invalid did:webvh domain — non-public host '127.0.0.1': did:webvh:Qm000000000000000000000000000000000…` |
-| `negative-pct-encoded-ip-host` | `invalidDid` | `notFound` | `Resolution failed for did:webvh:Qm0000000000000000000000000000000000000000000000:127%2e0%2e0%2e1 :: ArgumentException: Invalid did:webvh domain — non-public host '127.0.0.1': did:webvh:Qm000000000000000000000000000000000…` |
-| `negative-pct-encoded-ip-host` | `invalidDid` | `notFound` | `Resolution failed for did:webvh:Qm0000000000000000000000000000000000000000000000:169%2E254%2E169%2E254 :: ArgumentException: Invalid did:webvh domain — non-public host '169.254.169.254': did:webvh:Qm000000000000000000000…` |
-| `negative-pct-encoded-traversal` | `invalidDid` | `notFound` | `Resolution failed for did:webvh:Qm0000000000000000000000000000000000000000000000:example.com:%2E%2E:admin :: ArgumentException: Invalid did:webvh — traversal path segment '..': did:webvh:Qm0000000000000000000000000000000…` |
-| `negative-pct-encoded-traversal` | `invalidDid` | `notFound` | `Resolution failed for did:webvh:Qm0000000000000000000000000000000000000000000000:example.com:%2e%2e:admin :: ArgumentException: Invalid did:webvh — traversal path segment '..': did:webvh:Qm0000000000000000000000000000000…` |
-| `negative-pct-encoded-traversal` | `invalidDid` | `notFound` | `Resolution failed for did:webvh:Qm0000000000000000000000000000000000000000000000:example.com:a%2Fb :: ArgumentException: Invalid did:webvh — unsafe path segment character '/': did:webvh:Qm00000000000000000000000000000000…` |
-| `negative-portable-scid-swap` | `invalidDid` | `invalidDidLog` | `Chain validation failed for did:webvh:QmAttackerChosenAfterPortabilityMove:newdomain.example.com :: LogChainValidationException: Entry 2 state.id SCID does not match the log's SCID.` |
 | `negative-pre-rotation-omit-updatekeys` | `invalidParameters` | `invalidDidLog` | `Chain validation failed for did:webvh:QmXpqXh9uM1rN2uBuHQB4qdGUMfJsEouwz8Yn8RaaTXgKq:example.com :: LogChainValidationException: Pre-rotation is active but version 2 does not explicitly define at least one updateKey.` |
-| `negative-scid-mismatch-genesis` | `invalidDid` | `invalidDidLog` | `Chain validation failed for did:webvh:QmAttackerControlledScidThatDoesNotHashToAnything:example.com :: LogChainValidationException: Genesis SCID does not match computed hash (SCID verification failed).` |
 | `negative-unknown-method-version` | `invalidDid` | `invalidDidLog` | `Chain validation failed for did:webvh:QmV2V5CSzH5w9UF4rHHAdktXL93ounugmgV2LXVCx9s2i9:example.com :: LogChainValidationException: Unsupported did:webvh method version 'did:webvh:99.0'.` |
 | `negative-versiontime-future` | `invalidDid` | `invalidDidLog` | `Chain validation failed for did:webvh:QmV2V5CSzH5w9UF4rHHAdktXL93ounugmgV2LXVCx9s2i9:example.com :: LogChainValidationException: versionTime at version 2 is more than 5 minutes ahead of the resolver's current time.` |
 | `negative-versiontime-non-monotonic` | `invalidDid` | `invalidDidLog` | `Chain validation failed for did:webvh:QmXW57zansv15fXV2p48bUiXABPFUzXabrAoYphUGwjqiq:example.com :: LogChainValidationException: versionTime at version 2 must be strictly later than version 1.` |
