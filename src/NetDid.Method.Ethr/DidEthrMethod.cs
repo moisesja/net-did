@@ -103,6 +103,11 @@ public sealed class DidEthrMethod : DidMethodBase
     /// <see cref="Rpc.IEthereumRpcClient"/> implementation must isolate it in another process.
     /// </remarks>
     internal TimeSpan ResolutionDeadline { get; set; } = TimeSpan.FromSeconds(120);
+
+    /// <summary>
+    /// Supplies monotonic time and timer delivery for the resolution deadline.
+    /// Event validity still uses system UTC or the selected historical reference time.
+    /// </summary>
     internal TimeProvider ResolutionTimeProvider { get; set; } = TimeProvider.System;
 
     private readonly struct ResolutionTimeLimit(TimeProvider clock, long started, TimeSpan budget)
