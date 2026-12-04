@@ -1,5 +1,10 @@
 # Lessons
 
+- Validate every public-key representation at a shared resolver boundary. A dependency can
+  validate EC and BLS points while returning unchecked Ed25519 or X25519 lengths. Use
+  representation-specific cases in tests, and check decode failures separately from validation
+  exceptions before documenting the caller contract. (Issue #152 review.)
+
 - At a method-specific resolver boundary, retain useful diagnostics with a capped, syntax-validated
   wire identifier and trusted library-owned reasons. Framework exception messages are a separate
   input source, even when nearby mapper code uses constants. For internationalized host tests,

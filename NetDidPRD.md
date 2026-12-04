@@ -3128,14 +3128,19 @@ It returns `null` for a result without extractable key material, including
 address-only `blockchainAccountId` entries. See §8.5 for how did:ethr resolution can supply
 full public keys from on-chain events.
 
-The default resolver prefers `publicKeyMultibase` and validates the decoded Multikey before
-returning its bytes. NetCrypto enforces the key type's expected encoding length, validates
-compressed SEC1 points on the indicated curve, and checks BLS12-381 G1 and G2 keys for a
-canonical compressed encoding, subgroup membership, and a non-identity point. Ed25519 and
-X25519 receive length checks. A length mismatch or invalid BLS12-381 key raises
-`ArgumentException`. An invalid SEC1 point of the expected length raises
-`CryptographicException`. BLS native initialization failures propagate to the caller.
-If no Multikey is present, the resolver delegates `publicKeyJwk` extraction to NetCrypto.
+The default resolver prefers `publicKeyMultibase`. It decodes the Multikey with NetCid and
+uses NetCrypto to check the expected length and validate the SEC1 or BLS12-381 point.
+SEC1 Multikeys use the compressed representation. A BLS12-381 G1 or G2 public key must use
+the canonical compressed encoding of a non-identity point in the prime-order subgroup.
+With `publicKeyJwk`, the resolver calls NetCrypto for extraction and then checks the returned
+key length. NetCrypto already checks EC and BLS12-381 points during JWK extraction.
+Validation of Ed25519 and X25519 in both representations is limited to length.
+
+Malformed Multibase or Multicodec encoding propagates NetCid's `CidFormatException`, a
+`FormatException`. An unsupported key type, malformed JWK, incorrect key length, or invalid
+BLS12-381 key raises `ArgumentException`. An invalid elliptic-curve point raises
+`CryptographicException` for EC JWKs and for SEC1 Multikeys of the expected length.
+A BLS native initialization failure propagates as `TypeInitializationException`.
 
 ### 13.2 Usage in zcap-dotnet
 

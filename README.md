@@ -1003,11 +1003,13 @@ DID string
 
 `DefaultDidUrlDereferencer` implements the W3C DID Core section 7.2 algorithm: parse URL, resolve the base DID, then select resources by fragment, service ID or type query, or path. Supports `verificationRelationship` filtering and `text/uri-list` redirect with RFC 3986 URL resolution.
 
-`DefaultVerificationMethodResolver.ResolveKeyAsync` validates Multikey public-key lengths and
-the supported SEC1 and BLS12-381 public points before returning key bytes. Malformed lengths and
-invalid BLS12-381 keys raise `ArgumentException`. Invalid SEC1 points of the expected length raise
-`CryptographicException`. Callers with a nonconforming key encoding should correct the published
-`publicKeyMultibase` value.
+`DefaultVerificationMethodResolver.ResolveKeyAsync` checks decoded public-key lengths in
+Multikey and JWK, and validates SEC1 and BLS12-381 public points. Ed25519 and X25519 validation
+is limited to length. A malformed Multikey encoding raises `FormatException`. An unsupported
+key type, malformed JWK, incorrect key length, or invalid BLS12-381 public point raises
+`ArgumentException`. An invalid elliptic-curve point raises `CryptographicException` for EC JWKs
+and for SEC1 Multikeys of the expected length. A BLS native initialization failure propagates as
+`TypeInitializationException`. Publish a compressed SEC1 point for an EC Multikey.
 
 ## Project Structure
 

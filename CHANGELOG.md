@@ -16,11 +16,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   buffers and includes the 1.9.1 fix for the BBS signing stack-exhaustion regression in 1.9.0.
   [NetCrypto release notes](https://github.com/moisesja/crypto-dotnet/blob/v1.9.1/CHANGELOG.md)
 
-- **Resolved Multikey validation** (issue #152). `DefaultVerificationMethodResolver.ResolveKeyAsync`
-  now checks public-key lengths, SEC1 curve points, and BLS12-381 point validity before returning
-  Multikey bytes. Invalid lengths and invalid BLS12-381 keys raise `ArgumentException`. Invalid SEC1
-  points of the expected length raise `CryptographicException`. Replace any nonconforming
-  `publicKeyMultibase` value with the supported encoding of a valid key.
+- **Resolved public-key validation** (issue #152). `DefaultVerificationMethodResolver.ResolveKeyAsync`
+  checks decoded Multikey and JWK lengths before returning key bytes and validates SEC1 and
+  BLS12-381 public points in Multikeys. Ed25519 and X25519 validation is limited to length.
+  Malformed Multikey encodings raise `FormatException`. An unsupported key type, malformed JWK,
+  incorrect key length, or invalid BLS12-381 key raises `ArgumentException`. Invalid elliptic-curve
+  points in EC JWKs or expected-length SEC1 Multikeys raise `CryptographicException`. BLS native
+  initialization failures propagate as `TypeInitializationException`. Publish EC Multikeys
+  using the compressed SEC1 encoding.
 
 ### Changed
 
@@ -32,7 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `did:peer:0` now reports malformed embedded keys as `invalidDid` instead of `notFound`.
 - **BLS native dependency.** Validating BLS12-381 DID keys requires a loadable blst library.
   `Nethermind.Crypto.Bls` 1.0.5 ships native assets for `linux-x64`, `linux-arm64`, `osx-x64`,
-  `osx-arm64`, and `win-x64`. A dependency load or initialization failure during resolution reports
+  `osx-arm64`, and `win-x64`. A dependency load or initialization failure during did:key or did:peer resolution reports
   `internalError`.
 - **NetCrypto callers.** BBS `VerifyProof` requires strictly ascending `revealedIndices`, rejects
   proofs with trailing bytes, and rejects proofs covering more than 4,096 messages by default.

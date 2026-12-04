@@ -17,11 +17,11 @@ public sealed class DefaultVerificationMethodResolver : IVerificationMethodResol
         => _dereferencer = dereferencer;
 
     /// <inheritdoc/>
-    /// <exception cref="ArgumentException">A decoded Multikey has the wrong length for its key
-    /// type, or its BLS12-381 public key is invalid.</exception>
-    /// <exception cref="CryptographicException">A decoded SEC1 Multikey of the expected length
-    /// is not a valid public point for its curve.</exception>
-    /// <exception cref="TypeInitializationException">The native BLS validator could not initialize.</exception>
+    /// <remarks>
+    /// Multikey decoding propagates <see cref="FormatException"/> from NetCid. The resolver
+    /// checks key length after JWK extraction from NetCrypto. Validation of Ed25519 and
+    /// X25519 keys is limited to length.
+    /// </remarks>
     public async Task<(KeyType KeyType, byte[] PublicKey)?> ResolveKeyAsync(
         string didUrl, CancellationToken ct = default)
     {
@@ -55,6 +55,9 @@ public sealed class DefaultVerificationMethodResolver : IVerificationMethodResol
         if (vm.PublicKeyJwk is not null)
         {
             var (keyType, publicKey) = JwkConverter.ExtractPublicKey(vm.PublicKeyJwk);
+            if (!keyType.IsValidKeyLength(publicKey.Length))
+                throw new ArgumentException($"JWK public key has an invalid length for {keyType}.");
+
             return (keyType, publicKey);
         }
 
