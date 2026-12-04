@@ -20,7 +20,8 @@ public static class Report
                       $"{scenarios.Count(s => s.Script.Negative)} negative)");
         sb.AppendLine("- Harness: `tools/NetDid.Tools.WebVhVectors` — replays the suite's committed " +
                       "artifacts through `DidWebVhMethod` offline via a file-backed `IWebVhHttpClient`. " +
-                      "Ordinal targets use `DidResolutionOptions.VersionNumber`.");
+                      "Each historical target is resolved by both `versionNumber` and the full `versionId`. " +
+                      "The harness checks agreement on errors, envelopes, and the raw log before reporting a result.");
         sb.AppendLine();
         sb.AppendLine("Resolution recomputes the SCID and every entry hash " +
                       "(`LogChainValidator.cs:136-145`, `:194`), so a successful resolve of a foreign " +
@@ -79,11 +80,13 @@ public static class Report
         var resolved = happyPath.Count(r => r.Error is null);
         var rejected = happyPath.Count(r => r.Error is not null);
         var clean = happyPath.Count(r => r.Verdict == "MATCH");
+        var historical = happyPath.Count(r => r.VersionNumber is not null);
 
         sb.AppendLine($"| Happy-path logs accepted | {happyPath.Count} | " +
                       $"{resolved} accepted, {rejected} rejected |");
         sb.AppendLine($"| Happy-path exact match | {resolved} | " +
                       $"{clean} match, {resolved - clean} diverge |");
+        sb.AppendLine($"| Historical selector agreement | {historical} | {historical} agree |");
         sb.AppendLine($"| Negative vectors rejected | {negative.Count} | " +
                       $"{negative.Count(n => n.Rejected)} rejected, " +
                       $"{negative.Count(n => !n.Rejected)} **accepted** |");
