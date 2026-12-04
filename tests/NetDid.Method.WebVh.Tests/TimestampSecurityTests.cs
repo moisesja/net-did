@@ -5,6 +5,7 @@ using DataProofsDotnet.DataIntegrity;
 using AwesomeAssertions;
 using NetCrypto;
 using NetDid.Core.Model;
+using NetDid.Core.Resolution;
 using NetDid.Method.WebVh.Model;
 
 namespace NetDid.Method.WebVh.Tests;
@@ -530,6 +531,75 @@ public sealed class TimestampSecurityTests
             ProofPurpose = proof.ProofPurpose!,
             ProofValue = proof.ProofValue!
         };
+    }
+
+    #endregion
+
+    #region Issue138 — selected entry timestamps
+
+    [Theory]
+    [InlineData(0, 0, false)]
+    [InlineData(1, 0, false)]
+    [InlineData(1, 0, true)]
+    [InlineData(2, 1, false)]
+    [InlineData(2, 1, true)]
+    public async Task Issue138_Resolve_UpdatedIsTheSelectedEntryTime(
+        int updates, int selectedIndex, bool selectByVersionTime)
+    {
+        var (did, httpClient, entries, clock) = await CreateBurstLogAsync(updates);
+        httpClient.SetLogResponse(
+            DidUrlMapper.MapToLogUrl(did), LogEntrySerializer.ToJsonLines(entries));
+        var method = new DidWebVhMethod(httpClient) { Clock = clock };
+        var genesis = entries[0];
+        var selected = entries[selectedIndex];
+        var options = updates == 0
+            ? null
+            : selectByVersionTime
+                ? new DidResolutionOptions { VersionTime = WebVhTimestamp.Format(selected.VersionTime) }
+                : new DidResolutionOptions { VersionId = selected.VersionId };
+
+        var result = await method.ResolveAsync(did, options);
+
+        result.ResolutionMetadata.Error.Should().BeNull();
+        var metadata = result.DocumentMetadata!;
+        metadata.VersionId.Should().Be(selected.VersionId);
+        metadata.Created.Should().Be(genesis.VersionTime);
+        metadata.Updated.Should().Be(selected.VersionTime);
+
+        var json = JsonSerializer.Serialize(metadata,
+            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        using var parsed = JsonDocument.Parse(json);
+        var selectedTimestamp = WebVhTimestamp.Format(selected.VersionTime);
+        parsed.RootElement.GetProperty("created").GetString().Should().Be(WebVhTimestamp.Format(genesis.VersionTime));
+        parsed.RootElement.GetProperty("updated").GetString().Should().Be(selectedTimestamp);
+        metadata.ToPropertyDictionary()["updated"].Should().Be(selectedTimestamp);
+    }
+
+    [Fact]
+    public async Task Issue138_CreateResolveAndDereference_ReportSameGenesisUpdatedTime()
+    {
+        var httpClient = new MockWebVhHttpClient();
+        var method = new DidWebVhMethod(httpClient);
+        var created = await method.CreateAsync(new DidWebVhCreateOptions
+        {
+            Domain = "example.com",
+            UpdateKey = CreateEd25519Signer()
+        });
+        var did = created.Did.Value;
+        httpClient.SetLogResponse(DidUrlMapper.MapToLogUrl(did),
+            Encoding.UTF8.GetBytes((string)created.Artifacts![DidWebVhArtifacts.DidJsonl]));
+
+        var resolved = await method.ResolveAsync(did);
+        var dereferenced = await new DefaultDidUrlDereferencer(method).DereferenceAsync(did);
+
+        var genesisTime = created.Metadata!.VersionTime!.Value;
+        created.Metadata.Created.Should().Be(genesisTime);
+        created.Metadata.Updated.Should().Be(genesisTime);
+        resolved.ResolutionMetadata.Error.Should().BeNull();
+        resolved.DocumentMetadata!.Updated.Should().Be(genesisTime);
+        dereferenced.DereferencingMetadata.Error.Should().BeNull();
+        dereferenced.ContentStream.Should().BeOfType<DidDocument>().Which.Id.Value.Should().Be(did);
+        dereferenced.ContentMetadata.Should().Contain("updated", WebVhTimestamp.Format(genesisTime));
     }
 
     #endregion

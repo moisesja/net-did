@@ -88,8 +88,8 @@ public sealed class LogChainValidatorTimestampTests
         result.DidDocument.Should().NotBeNull();
         result.ResolutionMetadata.Error.Should().BeNull();
         result.DocumentMetadata!.VersionTime.Should().Be(entries[0].VersionTime);
-        result.DocumentMetadata.Updated.Should().BeNull(
-            "metadata must not surface a timestamp from an unvalidated later entry");
+        result.DocumentMetadata.Updated.Should().Be(entries[0].VersionTime,
+            "metadata must describe the selected entry even when a later entry is invalid");
     }
 
     [Fact]

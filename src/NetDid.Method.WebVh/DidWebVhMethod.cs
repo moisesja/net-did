@@ -249,6 +249,7 @@ public sealed class DidWebVhMethod : DidMethodBase
             Metadata = new DidDocumentMetadata
             {
                 Created = finalEntry.VersionTime,
+                Updated = finalEntry.VersionTime,
                 VersionId = finalEntry.VersionId,
                 VersionTime = finalEntry.VersionTime,
                 Scid = scid,
@@ -500,7 +501,7 @@ public sealed class DidWebVhMethod : DidMethodBase
                 DocumentMetadata = new DidDocumentMetadata
                 {
                     Created = entries[0].VersionTime,
-                    Updated = targetIndex > 0 ? targetEntry.VersionTime : null,
+                    Updated = targetEntry.VersionTime,
                     VersionId = targetEntry.VersionId,
                     VersionTime = targetEntry.VersionTime,
                     Scid = scid,

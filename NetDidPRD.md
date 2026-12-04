@@ -1301,6 +1301,25 @@ well-known placeholder string (`{SCID}`) that stands in for the real SCID during
    requiring the caller to request the log. Full-document dereferencing carries both fields into
    content metadata. Unset method-specific properties are omitted from JSON and the metadata
    dictionary. Existing common properties retain their existing null serialization behavior.
+   Resolution uses the genesis timestamp for `created` and the selected validated entry's
+   timestamp for `updated` (issue #138). Create and resolution of genesis report the same
+   value for both fields, following the
+   [did:webvh v1.0 example](https://identity.foundation/didwebvh/v1.0/#read-resolve).
+   [DID Core 1.0 §7.1.3](https://www.w3.org/TR/did-1.0/#did-document-metadata) and
+   [DID Resolution §4.3](https://www.w3.org/TR/2026/CRD-did-resolution-1.0-20261130/#did-document-metadata)
+   omit `updated` before an Update. For did:webvh, use `VersionNumber == 1` to identify the
+   selected genesis version. For an unversioned latest resolution, version 1 also indicates
+   that no later version was resolved. Full-document dereferencing carries `updated` into content
+   metadata. `created` and `updated` serialize to whole seconds, and `versionTime` retains
+   fractional precision.
+
+   For historical resolution, the literal did:webvh v1.0 rule would return the last valid
+   log entry's time even when a different entry was selected. NetDid keeps the selected-entry
+   rule already used for historical versions after genesis. This follows the generic W3C
+   rule's scope for versions that have been updated and the majority result in the
+   [pinned DIF multi-update vector](https://github.com/decentralized-identity/didwebvh-test-suite/tree/f792ce4568c8c3efb3b6a055a1c2ba963dc00c35/vectors/multi-update).
+   At version 1, TypeScript, Java, Java EECC, and Dart report the genesis time. Rust returns
+   the time of version 3. Python returns the version 3 document despite the selector.
 10. When `DidResolutionOptions.IncludeLog == true`, also surface the validated resolution scope as
    `Artifacts["did.jsonl"]` (UTF-8 JSONL) and `Artifacts["log.entries"]`
    (`IReadOnlyList<LogEntry>`). Latest resolution returns the complete fetched log after complete
