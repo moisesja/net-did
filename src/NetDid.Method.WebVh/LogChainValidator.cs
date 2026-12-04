@@ -105,19 +105,21 @@ internal sealed class LogChainValidator
         return result;
     }
 
-    /// <summary>Extends an already validated prefix through the last controller-validated entry.</summary>
-    internal async Task ExtendValidPrefixAsync(
+    /// <summary>Extends a validated prefix and reports the ordinal of the first failed entry, if any.</summary>
+    internal async Task<int?> ExtendValidPrefixAsync(
         IReadOnlyList<LogEntry> entries, string did, DateTimeOffset now,
         List<LogEntryParameters> validatedParameters, CancellationToken ct)
     {
         try
         {
             await ValidateRemainingEntriesAsync(entries, entries.Count, now, validatedParameters, ct, did);
+            return null;
         }
-        catch (LogChainValidationException)
+        catch (LogChainValidationException ex)
         {
-            // Parameters are appended only after validation succeeds. The requested prefix
-            // stays usable, and later metadata can use only the consecutive validated entries.
+            // Parameters are appended only after validation succeeds. Only consecutively
+            // validated entries can supply witness evidence or later metadata.
+            return ex.FailedAtVersion;
         }
     }
 

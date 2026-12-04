@@ -67,6 +67,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **did:ethr resolution deadline** (issue #160). Check the monotonic elapsed budget at RPC
   boundaries and before successful return. An expired resolution returns `internalError` even
   if timer cancellation is delayed while the RPC client returns completed tasks.
+- **did:webvh cumulative witness proofs** (issue #158). Historical reads can satisfy the requested
+  version's witness policy with a proof on a later published, controller-validated entry of the
+  same DID. This supports witness files that retain only the latest proof for each witness.
+  Returned documents and included log artifacts still end at the requested version.
 - **Behavior change: did:webvh parameter validation** (issue #158). Resolve, Update, and Deactivate
   validate non-negative TTL and require `portable: true` to appear only at genesis. Update
   validates the same TTL constraint before signing. The supported log TTL range is 0 through

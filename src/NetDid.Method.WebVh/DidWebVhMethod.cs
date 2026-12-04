@@ -369,6 +369,15 @@ public sealed class DidWebVhMethod : DidMethodBase
                 };
             }
 
+            var isDeactivated = effectiveParams.Deactivated == true;
+            if (!isDeactivated && targetIndex < entries.Count - 1)
+            {
+                // Proofs from later versions count only on the same controller-validated chain.
+                var failedVersion = await _chainValidator.ExtendValidPrefixAsync(entries, did, now, perEntryParams, ct);
+                if (failedVersion is not null)
+                    _logger.LogDebug("Later DID log entry {Version} failed controller validation.", failedVersion);
+            }
+
             // Validate witnesses for every governed entry. Genesis and the first activation
             // use the policy they declare; after activation, the prior effective policy governs
             // the transition. In particular, an entry cannot disable or replace the requirement
@@ -377,7 +386,7 @@ public sealed class DidWebVhMethod : DidMethodBase
             if (WitnessValidator.RequiresWitness(perEntryParams, targetIndex, ct))
             {
                 witnessSession = await FetchWitnessSessionAsync(did, ct);
-                if (witnessSession is null || !await _witnessValidator.ValidateAllWitnessesAsync(
+                if (witnessSession is null || !await ValidateSelectedWitnessesAsync(
                         witnessSession, entries, targetIndex, perEntryParams, ct))
                 {
                     return new DidResolutionResult
@@ -391,13 +400,9 @@ public sealed class DidWebVhMethod : DidMethodBase
                 }
             }
 
-            var isDeactivated = effectiveParams.Deactivated == true;
             var lastValidIndex = targetIndex;
-            if (!isDeactivated && targetIndex < entries.Count - 1)
+            if (targetIndex < perEntryParams.Count - 1)
             {
-                // Validate each later controller entry once. A later entry contributes current
-                // metadata only if its entire prefix satisfies the applicable witness policies.
-                await _chainValidator.ExtendValidPrefixAsync(entries, did, now, perEntryParams, ct);
                 lastValidIndex = await FindLastValidMetadataIndexAsync(
                     did, entries, targetIndex, perEntryParams, witnessSession, ct);
             }
@@ -479,18 +484,57 @@ public sealed class DidWebVhMethod : DidMethodBase
         }
     }
 
-    private async Task<WitnessValidator.VerificationSession?> FetchWitnessSessionAsync(
-        string did, CancellationToken ct)
+    private async Task<bool> ValidateSelectedWitnessesAsync(
+        WitnessValidator.VerificationSession session, IReadOnlyList<LogEntry> entries, int selectedIndex,
+        IReadOnlyList<LogEntryParameters> validatedParameters, CancellationToken ct)
     {
-        var content = await _httpClient.FetchWitnessFileAsync(DidUrlMapper.MapToWitnessUrl(did), ct);
+        // Keep the existing local proof path first so later evidence cannot exhaust the budget
+        // needed for a version already witnessed at or before the selected entry.
+        if (await _witnessValidator.ValidateAllWitnessesAsync(
+                session, entries, selectedIndex, validatedParameters, ct))
+        {
+            return true;
+        }
+
+        // A published later proof can also approve earlier versions. Only the selected
+        // entries' policies are being satisfied here; later policies are checked separately.
+        var lastControllerValidatedIndex = validatedParameters.Count - 1;
+        return lastControllerValidatedIndex > selectedIndex
+            && await _witnessValidator.ValidateAllWitnessesAsync(
+                session, entries, selectedIndex, validatedParameters, ct,
+                proofsThroughIndex: lastControllerValidatedIndex);
+    }
+
+    private async Task<WitnessValidator.VerificationSession?> FetchWitnessSessionAsync(
+        string did, CancellationToken ct, bool optional = false)
+    {
+        var witnessUrl = DidUrlMapper.MapToWitnessUrl(did);
+        byte[]? content;
+        try
+        {
+            content = await _httpClient.FetchWitnessFileAsync(witnessUrl, ct);
+        }
+        catch (Exception ex) when (optional)
+        {
+            ct.ThrowIfCancellationRequested();
+            var reason = ex is OperationCanceledException ? "request timed out" : "transport error";
+            _logger.LogWarning("Optional witness file retrieval failed: {Reason}.", reason);
+            return null;
+        }
+
         ct.ThrowIfCancellationRequested();
         if (content is null)
+        {
+            if (optional)
+                _logger.LogDebug("Optional witness file unavailable for later DID metadata.");
+
             return null;
+        }
 
         var file = WitnessValidator.ParseWitnessFile(content, out var parseError, ct);
         if (file is null)
         {
-            _logger.LogWarning("did-witness.json for {Did} could not be parsed: {Reason}", did, parseError);
+            _logger.LogWarning("did-witness.json could not be parsed: {Reason}", parseError);
             return null;
         }
 
@@ -507,20 +551,8 @@ public sealed class DidWebVhMethod : DidMethodBase
         if (!WitnessValidator.RequiresWitness(validatedParameters, lastControllerValidatedIndex, ct, firstLaterIndex))
             return lastControllerValidatedIndex;
 
-        if (witnessSession is null)
-        {
-            try
-            {
-                witnessSession = await FetchWitnessSessionAsync(did, ct);
-            }
-            catch (Exception) when (!ct.IsCancellationRequested)
-            {
-                // An unavailable optional witness file cannot invalidate the selected version.
-                _logger.LogWarning("Could not load did-witness.json for later metadata for {Did}", did);
-            }
-        }
+        witnessSession ??= await FetchWitnessSessionAsync(did, ct, optional: true);
 
-        ct.ThrowIfCancellationRequested();
         // The latest cumulative proofs can satisfy a long history with fewer verifications.
         if (witnessSession is not null && await _witnessValidator.ValidateAllWitnessesAsync(
                 witnessSession, entries, lastControllerValidatedIndex, validatedParameters, ct,

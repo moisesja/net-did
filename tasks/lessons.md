@@ -1,5 +1,11 @@
 # Lessons
 
+- Separate the selected version’s verification obligations from the evidence range. A cumulative
+  witness proof on a later published, controller-validated entry can establish an earlier version.
+  Cover pruned witness files in historical resolution, treat later controller and witness checks
+  separately, and preserve the earlier proof path within the same verification budget.
+  (PR #161, round-two review.)
+
 - Separate the selected document version from fields the method specification defines as current.
   When a historical response uses later metadata, authenticate the selected prefix independently
   and preserve it if later validation fails. Check malformed values in parsed entries as well
