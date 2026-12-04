@@ -1775,9 +1775,11 @@ Write-path contract (each property pinned by a test):
    receipt polling. Strictly sequential, no fire-and-forget.
 3. One overall write deadline bounds the whole batch and post-transaction readback, including
    pre-flight RPC and signer awaits even when an injected implementation ignores cancellation.
-   Explicit cancellation checks at operation and broadcast boundaries also close the
-   already-completed-task race in `Task.WaitAsync`. Because `WaitAsync` abandons rather than
-   cancels a token-ignoring dependency task, every pending cancelable wait carries a
+   Monotonic elapsed checks at dependency boundaries stop new RPC and signer calls when the timer
+   callback has not yet fired. Post-transaction resolution observes that same write budget and
+   its independent resolution limit. Pending awaits still observe timer-driven cancellation.
+   Because `WaitAsync` abandons rather than cancels a token-ignoring dependency task, every pending
+   cancelable wait carries a
    short-lived, flow-suppressed cancellation monitor while returning bare `WaitAsync`'s task
    unchanged. If cancellation leaves the source still pending, the monitor installs one
    deduplicated source-fault observer with `ExecutionContext` flow suppressed, so a hung task
@@ -1793,8 +1795,9 @@ Write-path contract (each property pinned by a test):
      broadcast but have no observed receipt.
    Send-response loss, receipt-poll failure, caller cancellation, and the internal deadline
    preserve the in-flight hash so callers can query it before retrying. Mempool acceptance is
-   never mislabeled as confirmation. Receipt confirmation is accepted only when the receipt
-   hash matches the locally computed submitted hash, and dependency-controlled exception
+   never mislabeled as confirmation. A matching receipt already observed at expiry remains
+   confirmed evidence, including if it reports an on-chain revert. Confirmation requires the
+   receipt hash to match the locally computed submitted hash. Dependency-controlled exception
    metadata is never promoted to evidence. Evidence is projected onto a fresh library-owned
    exception rather than writing through a dependency's potentially hostile `Exception.Data`.
    Carrier construction also does not read virtual diagnostic properties from the dependency

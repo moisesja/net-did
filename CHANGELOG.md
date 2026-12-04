@@ -69,9 +69,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **did:ethr resolution deadline** (issue #160). Check the monotonic elapsed budget at RPC
-  boundaries and before successful return. An expired resolution returns `internalError` even
-  if timer cancellation is delayed while the RPC client returns completed tasks.
+- **did:ethr resolution and write deadlines** (issue #160). Check monotonic elapsed time
+  even when timer delivery is delayed and dependency tasks complete synchronously. Resolution
+  returns `internalError` on expiry. Update and Deactivate stop dispatching new transactions or
+  read-back RPCs after the write deadline and preserve confirmed and in-flight transaction hashes.
 - **Behavior change: did:webvh cumulative witness proofs** (issue #158). Historical reads and
   current metadata can use proofs on later published, controller-validated entries of the same
   DID. This supports witness files that retain only the latest proof for each witness, even when

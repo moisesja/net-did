@@ -445,10 +445,12 @@ var txHashes = (IReadOnlyList<string>)updated.Artifacts!["transactions"];
 Operations are submitted sequentially — revocations, then additions, then (always last) the
 owner change, because `changeOwner` strips the current key's authority over any later
 operation. The submitting account must hold ETH for gas; a pre-flight `identityOwner` check
-fails closed *before anything is broadcast* if `ControllerKey` is not the current owner, and
-every write — including post-transaction readback — is bounded by an overall deadline. Once
-transaction submission begins, failures carry evidence split by what the client actually
-proved:
+fails closed *before anything is broadcast* if `ControllerKey` is not the current owner.
+Each Update or Deactivate call uses one monotonic deadline across pre-flight, signing,
+broadcast, and post-transaction readback. Pending awaits observe timer cancellation, and the next dependency
+call checks elapsed time even if the timer callback is delayed. The readback also observes
+its own resolution limit. Once transaction submission begins, failures carry evidence split
+by what the client actually proved:
 
 - `Exception.Data[DidEthrMethod.LandedTransactionsKey]` is a `string[]` of hashes with observed
   receipts (including reverted transactions, which still consumed gas and account nonce).
@@ -458,8 +460,9 @@ proved:
 
 Validation and pre-flight failures that occur before a transaction hash exists do not promise
 these evidence keys. Receipt evidence is accepted only when its hash matches the locally
-computed submitted hash; metadata on exceptions from an injected RPC client is never treated
-as transaction evidence. Evidence is projected onto a fresh library-owned exception, so a
+computed submitted hash. A matching receipt already observed at expiry remains confirmed
+evidence. Metadata on exceptions from an injected RPC client is never treated as transaction
+evidence. Evidence is projected onto a fresh library-owned exception, so a
 custom client cannot suppress the hashes with a throwing or read-only `Exception.Data`.
 The carrier surfaces the dependency's exception type and message for diagnosis, but reads them
 through a guard (a hostile `Message` accessor may throw), strips control characters so a

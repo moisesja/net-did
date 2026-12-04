@@ -602,31 +602,28 @@ public class Issue109UnobservedTaskTests
             "every deadline-bounded await must observe abandonment via WaitAsyncObserved");
 
         var inventory = sources
-            .Select(s => (s.Path, Count: CountInvocations(s.Source, "WaitAsyncObserved")))
-            .Where(s => s.Count > 0)
-            .ToDictionary(s => s.Path, s => s.Count);
-        inventory.Should().Equal(new Dictionary<string, int>
+            .Select(s => (
+                s.Path,
+                Observed: CountInvocations(s.Source, "WaitAsyncObserved"),
+                Checked: CountInvocations(s.Source, "AwaitAsync")
+                    + CountInvocations(s.Source, "AwaitPreparationAsync")))
+            .Where(s => s.Observed + s.Checked > 0)
+            .ToDictionary(s => s.Path, s => (s.Observed, s.Checked));
+        inventory.Should().Equal(new Dictionary<string, (int Observed, int Checked)>
         {
-            // Sites 9-14 added by issue #116 (PR #122 review rounds): the outer
-            // ResolveFromChainAsync wrap plus every read-path dependency await
-            // (changed() CallAsync, GetLogsAsync, 2× GetBlockTimestampAsync,
-            // GetChainIdAsync fallback) — bounding only the outer task abandoned the
-            // inner state machine at bare awaits, retaining one continuation per
-            // resolution on a shared hung dependency task and resuming abandoned
-            // work on late completion.
-            // Site 15 added by issue #117: the cache-miss GetBlockTimestampAsync in
-            // GetBlockTimestampCachedAsync serving the updated/nextUpdate metadata.
-            // Site 16 added by issue #118: the optional finalized-head lookup that
-            // establishes the immutable event-history cache watermark.
-            ["src/NetDid.Method.Ethr/DidEthrMethod.cs"] = 16,
-            ["src/NetDid.Method.Ethr/Transactions/TransactionPipeline.cs"] = 6,
-            ["src/NetDid.Method.Ethr/Deployment/Erc1056Registry.cs"] = 1,
-            // Sites added by issue #119: the endpoint probe's two dependency awaits
-            // (GetChainIdAsync, GetLogsAsync), each bounded by the per-endpoint
-            // deadline so a token-ignoring hung endpoint cannot stall bootstrap.
-            ["src/NetDid.Method.Ethr/Rpc/EthrRpcAutoConfig.cs"] = 2,
-        }, "removing a WaitAsyncObserved wrapper un-bounds a dependency await; update " +
-           "this inventory only for a deliberate call-site change");
+            // Outer resolve and chain-ID fallback waits stay explicit. Other resolver and
+            // write dependencies use the deadline wrapper to check before and after the wait.
+            ["src/NetDid.Method.Ethr/DidEthrMethod.cs"] = (2, 14),
+            ["src/NetDid.Method.Ethr/EthrOperationDeadline.cs"] = (1, 0),
+            // Broadcast and receipt processing retain explicit waits to record evidence in
+            // order. Preparation uses the checked wrapper for writes, or a caller-token wait
+            // for deployments without a write deadline.
+            ["src/NetDid.Method.Ethr/Transactions/TransactionPipeline.cs"] = (3, 5),
+            ["src/NetDid.Method.Ethr/Deployment/Erc1056Registry.cs"] = (1, 0),
+            // Endpoint bootstrap continues to use its separate deadline and two observed waits.
+            ["src/NetDid.Method.Ethr/Rpc/EthrRpcAutoConfig.cs"] = (2, 0),
+        }, "removing either wrapper un-bounds a dependency await; update this inventory only " +
+           "for a deliberate call-site change");
     }
 
     private static IReadOnlyList<string> FindBareWaitAsyncCalls(string path, string source)

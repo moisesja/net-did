@@ -1,5 +1,10 @@
 # Lessons
 
+- Check a write deadline before dispatch, then preserve the locally computed hash for an
+  attempted send and promote it only on a matching receipt. Record a receipt before rejecting
+  a late success. Nested read-back should enforce both remaining budgets and preserve which
+  one expired so timeout classification keeps the transaction evidence. (PR #163 review.)
+
 - When testing a deadline checkpoint, assert the expired dependency result is discarded before
   payload processing or another dependency call. Pin timer configuration separately from
   elapsed time and timer delivery. Preserve earlier regression names and explain terminal
