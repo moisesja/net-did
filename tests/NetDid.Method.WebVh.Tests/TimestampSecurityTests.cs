@@ -534,6 +534,42 @@ public sealed class TimestampSecurityTests
 
     #endregion
 
+    #region Issue138 — resolved genesis metadata
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Issue138_Resolve_GenesisUpdatedEqualsCreated(bool selectHistoricalGenesis)
+    {
+        var (did, httpClient, entries, clock) =
+            await CreateBurstLogAsync(updates: selectHistoricalGenesis ? 1 : 0);
+        httpClient.SetLogResponse(
+            DidUrlMapper.MapToLogUrl(did), LogEntrySerializer.ToJsonLines(entries));
+        var method = new DidWebVhMethod(httpClient) { Clock = clock };
+        var genesis = entries[0];
+        var options = selectHistoricalGenesis
+            ? new DidResolutionOptions { VersionId = genesis.VersionId }
+            : null;
+
+        var result = await method.ResolveAsync(did, options);
+
+        result.ResolutionMetadata.Error.Should().BeNull();
+        var metadata = result.DocumentMetadata!;
+        metadata.VersionId.Should().Be(genesis.VersionId);
+        metadata.Created.Should().Be(genesis.VersionTime);
+        metadata.Updated.Should().Be(genesis.VersionTime);
+
+        var json = JsonSerializer.Serialize(metadata,
+            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        using var parsed = JsonDocument.Parse(json);
+        var expectedTimestamp = WebVhTimestamp.Format(genesis.VersionTime);
+        parsed.RootElement.GetProperty("created").GetString().Should().Be(expectedTimestamp);
+        parsed.RootElement.GetProperty("updated").GetString().Should().Be(expectedTimestamp);
+        metadata.ToPropertyDictionary()["updated"].Should().Be(expectedTimestamp);
+    }
+
+    #endregion
+
     [Fact]
     public void FindTargetIndex_StopsBeforeNonMonotonicTailBeyondRequestedTime()
     {

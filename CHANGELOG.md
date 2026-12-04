@@ -39,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **did:webvh resolution metadata** (issue #137). Resolution now returns the verified `scid`
   and the selected entry's numeric `versionNumber`, including for historical versions.
+- **did:webvh genesis timestamp** (issue #138). Resolution now includes `updated` equal to
+  `created` when the selected version is genesis.
 
 ## [4.0.0] - 2026-10-28
 

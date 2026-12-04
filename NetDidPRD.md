@@ -1292,6 +1292,9 @@ well-known placeholder string (`{SCID}`) that stands in for the real SCID during
    from the selected validated entry (issue #137). Both are available without requesting the log,
    and historical resolution reports the ordinal of the requested version. The DID URL dereferencer
    carries the fields through when it returns a DID Document with content metadata.
+   Resolution uses the genesis timestamp for `created` and the selected entry's timestamp
+   for `updated`, including when the selected entry is genesis (issue #138). Both fields
+   serialize to whole seconds. The `versionTime` selector retains fractional precision.
 10. When `DidResolutionOptions.IncludeLog == true`, also surface the validated resolution scope as
    `Artifacts["did.jsonl"]` (UTF-8 JSONL) and `Artifacts["log.entries"]`
    (`IReadOnlyList<LogEntry>`). Latest resolution returns the complete fetched log after complete
