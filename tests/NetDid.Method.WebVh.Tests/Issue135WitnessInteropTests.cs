@@ -843,6 +843,8 @@ public class Issue135WitnessInteropTests
             ? new DidResolutionOptions { VersionTime = WebVhTimestamp.Format(selected.VersionTime), IncludeLog = true }
             : new DidResolutionOptions { VersionId = selected.VersionId, IncludeLog = true };
 
+        // The one-proof limit also requires metadata validation to reuse the witness verdict
+        // from historical selection instead of charging the later proof again.
         var latest = await method.ResolveAsync(did);
         var historical = await method.ResolveAsync(did, options);
 
@@ -901,6 +903,97 @@ public class Issue135WitnessInteropTests
         locallyWitnessed.ResolutionMetadata.Error.Should().BeNull();
         locallyWitnessed.DocumentMetadata!.VersionId.Should().Be(selected.VersionId);
         locallyWitnessed.DocumentMetadata.Watchers.Should().Equal(selected.Parameters.Watchers!);
+    }
+
+    [Theory]
+    [InlineData(2, 4, 2)]
+    [InlineData(3, 8, 6)]
+    public async Task Issue158_HistoricalMetadata_UsesStaggeredWitnessProofsWithAnUnwitnessedHead(
+        int witnessCount, int headVersion, int lastWitnessedVersion)
+    {
+        var http = new MockWebVhHttpClient();
+        var method = new DidWebVhMethod(http)
+        {
+            Clock = new AutoAdvanceTimeProvider(new DateTimeOffset(2026, 8, 22, 12, 0, 0, TimeSpan.Zero))
+        };
+        var controller = CreateSigner();
+        var witnesses = Enumerable.Range(0, witnessCount).Select(_ => CreateSigner()).ToArray();
+        var created = await method.CreateAsync(new DidWebVhCreateOptions
+        {
+            Domain = "example.com",
+            UpdateKey = controller,
+            WitnessDids = witnesses.Select(witness => $"did:key:{witness.MultibasePublicKey}").ToArray(),
+            WitnessThreshold = 2,
+            Watchers = ["https://v1.example.com/watcher"]
+        });
+        var did = created.Did.Value;
+        var log = Encoding.UTF8.GetBytes((string)created.Artifacts![DidWebVhArtifacts.DidJsonl]);
+        for (var version = 2; version <= headVersion; version++)
+        {
+            var updated = await method.UpdateAsync(did, new DidWebVhUpdateOptions
+            {
+                SigningKey = controller,
+                CurrentLogContent = log,
+                NewDocument = new DidDocument
+                {
+                    Id = created.Did,
+                    AlsoKnownAs = [$"did:example:version{version}"]
+                },
+                ParameterUpdates = new DidWebVhParameterUpdates
+                {
+                    Watchers = [$"https://v{version}.example.com/watcher"]
+                }
+            });
+            log = Encoding.UTF8.GetBytes((string)updated.Artifacts![DidWebVhArtifacts.DidJsonl]);
+        }
+
+        var entries = LogEntrySerializer.ParseJsonLines(log);
+        var proofVersions = witnessCount == 2
+            ? new[] { lastWitnessedVersion, lastWitnessedVersion + 1 }
+            : new[] { lastWitnessedVersion - 1, lastWitnessedVersion, lastWitnessedVersion + 1 };
+        var witnessEntries = new List<WitnessProofEntry>();
+        for (var index = 0; index < witnesses.Length; index++)
+        {
+            var proofVersionId = entries[proofVersions[index] - 1].VersionId;
+            witnessEntries.Add(new WitnessProofEntry
+            {
+                VersionId = proofVersionId,
+                Proofs = [await SignVersionAsync(proofVersionId, witnesses[index])]
+            });
+        }
+
+        http.SetLogResponse(DidUrlMapper.MapToLogUrl(did), log);
+        http.SetWitnessResponse(DidUrlMapper.MapToWitnessUrl(did), WitnessValidator.SerializeWitnessFile(
+            new WitnessFile { Entries = witnessEntries }));
+        var logLines = Encoding.UTF8.GetString(log).Split('\n');
+        for (var index = 0; index < lastWitnessedVersion; index++)
+        {
+            var selected = entries[index];
+            var historical = await method.ResolveAsync(did, new DidResolutionOptions
+            {
+                VersionId = selected.VersionId,
+                IncludeLog = true
+            });
+
+            historical.ResolutionMetadata.Error.Should().BeNull("version {0} has two cumulative approvals", index + 1);
+            historical.DocumentMetadata!.Watchers.Should().Equal($"https://v{lastWitnessedVersion}.example.com/watcher");
+            historical.DocumentMetadata.Witness!.Threshold.Should().Be("2");
+            historical.DocumentMetadata.VersionId.Should().Be(selected.VersionId);
+            historical.DidDocument!.AlsoKnownAs.Should().BeEquivalentTo(selected.State.AlsoKnownAs);
+            historical.Artifacts![DidWebVhArtifacts.LogEntries].Should()
+                .BeAssignableTo<IReadOnlyList<LogEntry>>().Which.Select(entry => entry.VersionId)
+                .Should().Equal(entries.Take(index + 1).Select(entry => entry.VersionId));
+            historical.Artifacts[DidWebVhArtifacts.DidJsonl].Should().Be(string.Join('\n', logLines.Take(index + 1)));
+        }
+
+        var firstUnwitnessed = await method.ResolveAsync(did, new DidResolutionOptions
+        {
+            VersionId = entries[lastWitnessedVersion].VersionId
+        });
+        var latest = await method.ResolveAsync(did);
+
+        firstUnwitnessed.ResolutionMetadata.Error.Should().Be("witnessValidationFailed");
+        latest.ResolutionMetadata.Error.Should().Be("witnessValidationFailed");
     }
 
     #endregion

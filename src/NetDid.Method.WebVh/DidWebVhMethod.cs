@@ -262,6 +262,7 @@ public sealed class DidWebVhMethod : DidMethodBase
     protected override async Task<DidResolutionResult> ResolveCoreAsync(
         string did, DidResolutionOptions? options, CancellationToken ct)
     {
+        var loggedDid = FormatDidForLog(did);
         try
         {
             Uri logUrl;
@@ -273,11 +274,6 @@ public sealed class DidWebVhMethod : DidMethodBase
             {
                 // ResolveAsync has already checked the DID Core character set. Log the
                 // original encoded identifier with a bounded size and a library-owned reason.
-                const int maxLoggedDidLength = 256;
-                const string truncated = "...";
-                var loggedDid = did.Length <= maxLoggedDidLength
-                    ? did
-                    : did[..(maxLoggedDidLength - truncated.Length)] + truncated;
                 _logger.LogWarning("Invalid did:webvh identifier {Did}. {Reason}",
                     loggedDid, DidUrlMapper.GetSafeRejectionReason(ex));
                 return DidResolutionResult.InvalidDid(did);
@@ -289,7 +285,7 @@ public sealed class DidWebVhMethod : DidMethodBase
                 return DidResolutionResult.InvalidOptions(did);
             }
 
-            _logger.LogDebug("Resolving {Did} from {Url}", did, logUrl);
+            _logger.LogDebug("Resolving {Did} from {Url}", loggedDid, logUrl);
 
             // Fetch the log
             var logContent = await _httpClient.FetchDidLogAsync(logUrl, ct);
@@ -306,7 +302,7 @@ public sealed class DidWebVhMethod : DidMethodBase
             }
             catch (FormatException ex)
             {
-                _logger.LogWarning(ex, "DID log contains invalid did:webvh data for {Did}", did);
+                _logger.LogWarning(ex, "DID log contains invalid did:webvh data for {Did}", loggedDid);
                 return new DidResolutionResult
                 {
                     DidDocument = null,
@@ -375,7 +371,8 @@ public sealed class DidWebVhMethod : DidMethodBase
                 // Proofs from later versions count only on the same controller-validated chain.
                 var failedVersion = await _chainValidator.ExtendValidPrefixAsync(entries, did, now, perEntryParams, ct);
                 if (failedVersion is not null)
-                    _logger.LogDebug("Later DID log entry {Version} failed controller validation.", failedVersion);
+                    _logger.LogDebug("Later log entry {Version} for {Did} failed controller validation.",
+                        failedVersion, loggedDid);
             }
 
             // Validate witnesses for every governed entry. Genesis and the first activation
@@ -467,7 +464,7 @@ public sealed class DidWebVhMethod : DidMethodBase
         }
         catch (Core.Exceptions.LogChainValidationException ex)
         {
-            _logger.LogWarning(ex, "Chain validation failed for {Did}", did);
+            _logger.LogWarning(ex, "Chain validation failed for {Did}", loggedDid);
             return new DidResolutionResult
             {
                 DidDocument = null,
@@ -479,17 +476,24 @@ public sealed class DidWebVhMethod : DidMethodBase
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Resolution failed for {Did}", did);
+            _logger.LogWarning(ex, "Resolution failed for {Did}", loggedDid);
             return DidResolutionResult.NotFound(did);
         }
+    }
+
+    private static string FormatDidForLog(string did)
+    {
+        const int maxLength = 256;
+        const string ellipsis = "...";
+        return did.Length <= maxLength ? did : did[..(maxLength - ellipsis.Length)] + ellipsis;
     }
 
     private async Task<bool> ValidateSelectedWitnessesAsync(
         WitnessValidator.VerificationSession session, IReadOnlyList<LogEntry> entries, int selectedIndex,
         IReadOnlyList<LogEntryParameters> validatedParameters, CancellationToken ct)
     {
-        // Keep the existing local proof path first so later evidence cannot exhaust the budget
-        // needed for a version already witnessed at or before the selected entry.
+        // A successful local proof check establishes the selection before optional later work.
+        // Local attempts still count against the shared budget when later evidence is needed.
         if (await _witnessValidator.ValidateAllWitnessesAsync(
                 session, entries, selectedIndex, validatedParameters, ct))
         {
@@ -518,7 +522,8 @@ public sealed class DidWebVhMethod : DidMethodBase
         {
             ct.ThrowIfCancellationRequested();
             var reason = ex is OperationCanceledException ? "request timed out" : "transport error";
-            _logger.LogWarning("Optional witness file retrieval failed: {Reason}.", reason);
+            _logger.LogWarning("Optional witness file retrieval for {Did} failed: {Reason}.",
+                FormatDidForLog(did), reason);
             return null;
         }
 
@@ -526,7 +531,8 @@ public sealed class DidWebVhMethod : DidMethodBase
         if (content is null)
         {
             if (optional)
-                _logger.LogDebug("Optional witness file unavailable for later DID metadata.");
+                _logger.LogDebug("Optional witness file unavailable for later metadata for {Did}.",
+                    FormatDidForLog(did));
 
             return null;
         }
@@ -534,7 +540,8 @@ public sealed class DidWebVhMethod : DidMethodBase
         var file = WitnessValidator.ParseWitnessFile(content, out var parseError, ct);
         if (file is null)
         {
-            _logger.LogWarning("did-witness.json could not be parsed: {Reason}", parseError);
+            _logger.LogWarning("did-witness.json for {Did} could not be parsed: {Reason}",
+                FormatDidForLog(did), parseError);
             return null;
         }
 
@@ -546,23 +553,40 @@ public sealed class DidWebVhMethod : DidMethodBase
         IReadOnlyList<LogEntryParameters> validatedParameters,
         WitnessValidator.VerificationSession? witnessSession, CancellationToken ct)
     {
-        var firstLaterIndex = selectedIndex + 1;
         var lastControllerValidatedIndex = validatedParameters.Count - 1;
-        if (!WitnessValidator.RequiresWitness(validatedParameters, lastControllerValidatedIndex, ct, firstLaterIndex))
-            return lastControllerValidatedIndex;
-
-        witnessSession ??= await FetchWitnessSessionAsync(did, ct, optional: true);
-
-        // The latest cumulative proofs can satisfy a long history with fewer verifications.
-        if (witnessSession is not null && await _witnessValidator.ValidateAllWitnessesAsync(
-                witnessSession, entries, lastControllerValidatedIndex, validatedParameters, ct,
-                fromIndex: firstLaterIndex))
+        if (WitnessValidator.FindFirstWitnessRequiredIndex(
+                validatedParameters, lastControllerValidatedIndex, ct, selectedIndex + 1)
+            is not int firstRequiredIndex)
         {
             return lastControllerValidatedIndex;
         }
 
-        return await _witnessValidator.FindLastWitnessedTailIndexAsync(
-            witnessSession, entries, selectedIndex, validatedParameters, ct);
+        witnessSession ??= await FetchWitnessSessionAsync(did, ct, optional: true);
+        var lastVerifiedIndex = firstRequiredIndex - 1;
+        if (witnessSession is not { } session)
+            return lastVerifiedIndex;
+
+        Task<bool> IsWitnessedThroughAsync(int index) =>
+            _witnessValidator.ValidateAllWitnessesAsync(
+                session, entries, index, validatedParameters, ct,
+                fromIndex: firstRequiredIndex, proofsThroughIndex: lastControllerValidatedIndex);
+
+        // A fixed proof horizon makes the obligations monotonic. Try the whole tail first,
+        // then shrink the unresolved range. Keep a verified lower bound if the budget runs out.
+        if (await IsWitnessedThroughAsync(lastControllerValidatedIndex))
+            return lastControllerValidatedIndex;
+
+        var firstUnverifiedIndex = lastControllerValidatedIndex;
+        while (firstUnverifiedIndex - lastVerifiedIndex > 1)
+        {
+            var middleIndex = lastVerifiedIndex + (firstUnverifiedIndex - lastVerifiedIndex) / 2;
+            if (await IsWitnessedThroughAsync(middleIndex))
+                lastVerifiedIndex = middleIndex;
+            else
+                firstUnverifiedIndex = middleIndex;
+        }
+
+        return lastVerifiedIndex;
     }
 
     protected override async Task<DidUpdateResult> UpdateCoreAsync(
