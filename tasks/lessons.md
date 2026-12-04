@@ -1,5 +1,12 @@
 # Lessons
 
+- When a resolution change follows a method-specific example, compare the full metadata prose
+  with the generic DID Core and current DID Resolution rules. Document divergences, migration
+  signals, and the evidence for each behavior. Check Create and dereferencing alongside latest
+  and historical resolution. Rerun the pinned interoperability vectors that found the issue on
+  both the current base and the fix, and report per-field deltas alongside overall suite results.
+  (PR #155, review round 1.)
+
 - When adding typed metadata to a shared public model, distinguish each method-spec field from
   interoperability extensions in the XML docs, PRD, and changelog. Check the metadata type against
   the specific method spec, the DID Core Recommendation, and the current DID Resolution document.

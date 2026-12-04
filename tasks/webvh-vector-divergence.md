@@ -55,8 +55,6 @@ Each row is one root cause. `Cases` counts the (scenario × implementation) repl
 | Path | Kind | Cases | Ours | Reference implementations |
 |---|---|---:|---|---|
 | `didDocument.service[].id` | impls disagree | 114 | `"#files"` | `"did:webvh:{SCID}:example.com#files"` — dart, java, python, rust, ts<br>`"#files"` — java-eecc |
-| `didDocumentMetadata.scid` | missing from ours | 73 | *(absent)* | `"{SCID}"` — dart, java, java-eecc, python, rust, ts |
-| `didDocumentMetadata.versionNumber` | impls disagree | 58 | *(absent)* | `1` — dart, java, java-eecc, python, rust<br>`(absent)` — ts |
 | `didDocumentMetadata.portable` | impls disagree | 38 | *(absent)* | `false` — java, python, rust, ts<br>`(absent)` — dart, java-eecc |
 | `didDocument.assertionMethod` | impls disagree | 32 | *(absent)* | `[]` — java-eecc, python, rust<br>`["did:webvh:{SCID}:example.com#z6MkjchhfUsD6mmvni8mCdXHw216X…` — dart, java<br>`(absent)` — ts |
 | `didDocument.@context` | impls disagree | 30 | `["https://w3id.org/security/multikey/v1","https://www.w3.org…` | `["https://w3id.org/security/multikey/v1","https://www.w3.org…` — java-eecc, python, rust, ts<br>`"https://www.w3.org/ns/did/v1"` — dart, java |
@@ -66,12 +64,12 @@ Each row is one root cause. `Cases` counts the (scenario × implementation) repl
 | `didDocumentMetadata.watchers` | impls disagree | 30 | *(absent)* | `(absent)` — dart, java, java-eecc<br>`[]` — python, ts<br>`null` — rust |
 | `didDocumentMetadata.deactivated` | impls disagree | 28 | *(absent)* | `false` — python, rust, ts<br>`(absent)` — dart, java, java-eecc |
 | `didDocumentMetadata.witness` | impls disagree | 26 | *(absent)* | `(absent)` — dart, java, java-eecc<br>`{}` — python, ts<br>`null` — rust |
-| `didDocumentMetadata.updated` | missing from ours | 25 | *(absent)* | `"2000-01-01T00:00:00Z"` — python, rust, ts<br>`"2026-07-29T18:17:37Z"` — java<br>`"2026-07-29T18:21:36Z"` — java-eecc |
 | `didDocument.service[].serviceEndpoint` | impls disagree | 20 | `"https://example.com/"` | `"https://example.com/"` — dart, java, java-eecc, python, ts<br>`"https://example.com"` — rust |
 | `didDocumentMetadata.nextKeyHashes` | impls disagree | 15 | *(absent)* | `(absent)` — dart, java, java-eecc, python, rust<br>`[]` — ts |
 | `didDocumentMetadata.prerotation` | impls disagree | 15 | *(absent)* | `(absent)` — dart, java, java-eecc, python, rust<br>`false` — ts |
 | `didDocumentMetadata.previousLogEntryHash` | impls disagree | 15 | *(absent)* | `(absent)` — dart, java, java-eecc, python, rust<br>`"{SCID}"` — ts |
 | `didDocumentMetadata.updateKeys` | impls disagree | 15 | *(absent)* | `(absent)` — dart, java, java-eecc, python, rust<br>`["z6MkjchhfUsD6mmvni8mCdXHw216Xrm9bQe2mBH1P5RDjVJG"]` — ts |
+| `didDocumentMetadata.versionNumber` | impls disagree | 15 | `1` | `1` — dart, java, java-eecc, python, rust<br>`(absent)` — ts |
 | `didDocumentMetadata.versionTime` | impls disagree | 15 | `"2000-01-01T00:00:00Z"` | `"2000-01-01T00:00:00Z"` — python, rust<br>`(absent)` — ts<br>`"2026-07-29T18:17:37Z"` — java |
 | `didDocumentMetadata.portable` | missing from ours | 10 | *(absent)* | `true` — dart, java, java-eecc, python, rust, ts |
 | `didDocument.service[].type` | impls disagree | 6 | *(absent)* | `"relativeRef"` — dart, java-eecc, python, rust<br>`(absent)` — java, ts |
@@ -86,7 +84,7 @@ Each row is one root cause. `Cases` counts the (scenario × implementation) repl
 | `didDocument.verificationMethod[].type` | impls disagree | 4 | *(absent)* | `(absent)` — dart, java, ts<br>`"Multikey"` — java-eecc, python, rust |
 | `didDocumentMetadata.witness.threshold` | impls disagree | 4 | *(absent)* | `1` — python, rust, ts<br>`(absent)` — dart, java, java-eecc |
 | `didDocument.service[].@context` | impls disagree | 3 | *(absent)* | `"https://identity.foundation/linked-vp/contexts/v1"` — dart, java-eecc, python, rust<br>`(absent)` — java, ts |
-| `didDocumentMetadata.updated` | impls disagree | 1 | `"2000-01-02T00:00:00Z"` | `"2000-01-03T00:00:00Z"` — python, rust<br>`"2000-01-02T00:00:00Z"` — ts<br>`"2026-07-29T18:17:38Z"` — java |
+| `didDocumentMetadata.updated` | impls disagree | 2 | `"2000-01-01T00:00:00Z"` | `"2000-01-03T00:00:00Z"` — python, rust<br>`"2000-01-01T00:00:00Z"` — ts<br>`"2026-07-29T18:17:37Z"` — java |
 
 ## C. Negative vectors
 
@@ -147,21 +145,21 @@ Two independent axes. **Rejected** is the security-relevant question — did we 
 
 | Scenario | Target | `ts` | `python` | `rust` | `java` | `java-eecc` | `dart` |
 |---|---|---|---|---|---|---|---|
-| `basic-create` | `resolutionResult.json` | DIFF (13) | **REJECTED**<br>`invalidDidLog` | DIFF (14) | DIFF (7) | DIFF (7) | DIFF (6) |
-| `basic-update` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (13) | DIFF (6) | DIFF (6) | DIFF (5) |
-| `deactivate` | `resolutionResult.json` | DIFF (9) | **REJECTED**<br>`invalidDidLog` | DIFF (25) | DIFF (13) | DIFF (22) | DIFF (19) |
-| `key-rotation` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (13) | DIFF (6) | DIFF (6) | DIFF (5) |
-| `multi-update` | `resolutionResult.1.json` | DIFF (13) | **REJECTED**<br>`invalidDidLog` | DIFF (14) | DIFF (7) | DIFF (7) | DIFF (6) |
-| `multi-update` | `resolutionResult.2.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (14) | DIFF (6) | DIFF (6) | DIFF (5) |
-| `multi-update` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (13) | DIFF (6) | DIFF (6) | DIFF (5) |
-| `multiple-update-keys` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (13) | — | DIFF (6) | — |
-| `portable` | `resolutionResult.json` | DIFF (13) | **REJECTED**<br>`invalidDidLog` | DIFF (14) | DIFF (7) | DIFF (8) | DIFF (7) |
-| `portable-move` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (13) | DIFF (6) | DIFF (7) | DIFF (6) |
-| `pre-rotation` | `resolutionResult.json` | DIFF (13) | **REJECTED**<br>`invalidDidLog` | DIFF (14) | DIFF (7) | DIFF (7) | DIFF (6) |
-| `pre-rotation-consume` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (13) | DIFF (6) | DIFF (6) | DIFF (5) |
-| `services` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (13) | DIFF (6) | DIFF (6) | DIFF (5) |
-| `witness-threshold` | `resolutionResult.json` | DIFF (14) | **REJECTED**<br>`invalidDidLog` | DIFF (15) | DIFF (7) | DIFF (7) | DIFF (6) |
-| `witness-update` | `resolutionResult.json` | DIFF (13) | **REJECTED**<br>`invalidDidLog` | DIFF (15) | DIFF (6) | DIFF (6) | DIFF (5) |
+| `basic-create` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (11) | DIFF (4) | DIFF (4) | DIFF (3) |
+| `basic-update` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (11) | DIFF (4) | DIFF (4) | DIFF (3) |
+| `deactivate` | `resolutionResult.json` | DIFF (9) | **REJECTED**<br>`invalidDidLog` | DIFF (23) | DIFF (11) | DIFF (20) | DIFF (17) |
+| `key-rotation` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (11) | DIFF (4) | DIFF (4) | DIFF (3) |
+| `multi-update` | `resolutionResult.1.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (12) | DIFF (4) | DIFF (4) | DIFF (3) |
+| `multi-update` | `resolutionResult.2.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (12) | DIFF (4) | DIFF (4) | DIFF (3) |
+| `multi-update` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (11) | DIFF (4) | DIFF (4) | DIFF (3) |
+| `multiple-update-keys` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (11) | — | DIFF (4) | — |
+| `portable` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (11) | DIFF (4) | DIFF (5) | DIFF (4) |
+| `portable-move` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (11) | DIFF (4) | DIFF (5) | DIFF (4) |
+| `pre-rotation` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (11) | DIFF (4) | DIFF (4) | DIFF (3) |
+| `pre-rotation-consume` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (11) | DIFF (4) | DIFF (4) | DIFF (3) |
+| `services` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (11) | DIFF (4) | DIFF (4) | DIFF (3) |
+| `witness-threshold` | `resolutionResult.json` | DIFF (13) | **REJECTED**<br>`invalidDidLog` | DIFF (12) | DIFF (4) | DIFF (4) | DIFF (3) |
+| `witness-update` | `resolutionResult.json` | DIFF (13) | **REJECTED**<br>`invalidDidLog` | DIFF (13) | DIFF (4) | DIFF (4) | DIFF (3) |
 
 ## E. Full diagnostics for rejected logs
 

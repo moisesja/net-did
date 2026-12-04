@@ -249,6 +249,7 @@ public sealed class DidWebVhMethod : DidMethodBase
             Metadata = new DidDocumentMetadata
             {
                 Created = finalEntry.VersionTime,
+                Updated = finalEntry.VersionTime,
                 VersionId = finalEntry.VersionId,
                 VersionTime = finalEntry.VersionTime,
                 Scid = scid,
