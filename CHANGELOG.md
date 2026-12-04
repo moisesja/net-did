@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   buffers and includes the 1.9.1 fix for the BBS signing stack-exhaustion regression in 1.9.0.
   [NetCrypto release notes](https://github.com/moisesja/crypto-dotnet/blob/v1.9.1/CHANGELOG.md)
 
+- **Resolved Multikey validation** (issue #152). `DefaultVerificationMethodResolver.ResolveKeyAsync`
+  now checks public-key lengths, SEC1 curve points, and BLS12-381 point validity before returning
+  Multikey bytes. Invalid lengths and invalid BLS12-381 keys raise `ArgumentException`. Invalid SEC1
+  points of the expected length raise `CryptographicException`. Replace any nonconforming
+  `publicKeyMultibase` value with the supported encoding of a valid key.
+
 ### Changed
 
 - **DID key validation.** `did:key` and `did:peer:0` creation now throw `ArgumentException` for

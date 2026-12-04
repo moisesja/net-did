@@ -969,6 +969,12 @@ DID string
 
 `DefaultDidUrlDereferencer` implements the W3C DID Core section 7.2 algorithm: parse URL, resolve the base DID, then select resources by fragment, service ID or type query, or path. Supports `verificationRelationship` filtering and `text/uri-list` redirect with RFC 3986 URL resolution.
 
+`DefaultVerificationMethodResolver.ResolveKeyAsync` validates Multikey public-key lengths and
+the supported SEC1 and BLS12-381 public points before returning key bytes. Malformed lengths and
+invalid BLS12-381 keys raise `ArgumentException`. Invalid SEC1 points of the expected length raise
+`CryptographicException`. Callers with a nonconforming key encoding should correct the published
+`publicKeyMultibase` value.
+
 ## Project Structure
 
 ```
