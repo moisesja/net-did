@@ -1,5 +1,9 @@
 # Lessons
 
+- Apply the same cumulative evidence boundary to historical selection and current metadata.
+  Test with staggered witness proofs and an unwitnessed head so an all-valid fast path cannot
+  hide a fallback that changes the evidence range. (PR #161, round-three review.)
+
 - Separate the selected version’s verification obligations from the evidence range. A cumulative
   witness proof on a later published, controller-validated entry can establish an earlier version.
   Cover pruned witness files in historical resolution, treat later controller and witness checks

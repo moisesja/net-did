@@ -217,75 +217,6 @@ internal sealed class WitnessValidator
         return true;
     }
 
-    /// <summary>
-    /// Finds the last fully witnessed position in a controller-validated tail. The requested
-    /// prefix has already passed witness validation. A later proof can cover earlier entries,
-    /// but only prefixes which satisfy every applicable policy may contribute metadata.
-    /// </summary>
-    internal async Task<int> FindLastWitnessedTailIndexAsync(
-        VerificationSession? session, IReadOnlyList<LogEntry> entries,
-        int selectedIndex, IReadOnlyList<LogEntryParameters> validatedParameters, CancellationToken ct)
-    {
-        var lastValidIndex = selectedIndex;
-        var pending = new PendingPolicies();
-        WitnessConfig? activeConfig = null;
-        TailPolicy? active = null;
-        for (var index = selectedIndex + 1; index < validatedParameters.Count; index++)
-        {
-            ct.ThrowIfCancellationRequested();
-            var config = GetAuthorizingWitnessConfig(validatedParameters, index);
-            if (session is null && config is { Threshold: > 0 })
-                break;
-
-            if (!ReferenceEquals(activeConfig, config))
-            {
-                if (active is { IsSatisfied: false })
-                    pending.Add(active, ct);
-                activeConfig = config;
-                active = config is { Threshold: > 0 } ? new TailPolicy(config, ct) : null;
-            }
-            else
-            {
-                // Inherited policies gain a new latest requirement. Older proofs can no
-                // longer cover that requirement, so keep approvals from this entry onward.
-                active?.Approvals.Clear();
-            }
-
-            var entry = entries[index];
-            if ((active is not null || pending.Count > 0)
-                && session is not null && session.TryGetProofs(entry.VersionId, out var proofs))
-            {
-                foreach (var proof in proofs)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    var signer = ExtractApprovalSigner(proof);
-                    if (signer is null)
-                        continue;
-
-                    var appliesToActive = active is { IsSatisfied: false }
-                        && active.SignerKeys.Contains(signer) && !active.Approvals.Contains(signer);
-                    if (!appliesToActive && !pending.Needs(signer))
-                        continue;
-
-                    var candidate = new BoundProof(index, entry.VersionTime, proof);
-                    if (!await VerifyWitnessProofAsync(session, candidate, ct).ConfigureAwait(false))
-                        continue;
-
-                    if (appliesToActive)
-                        active!.Approvals.Add(signer);
-                    pending.Approve(signer, ct);
-                    if (pending.Count == 0 && active is not { IsSatisfied: false })
-                        break;
-                }
-            }
-
-            if (pending.Count == 0 && active is not { IsSatisfied: false })
-                lastValidIndex = index;
-        }
-
-        return lastValidIndex;
-    }
-
     private static string? ExtractApprovalSigner(IndexedProof proof)
         => string.Equals(proof.Value.ProofPurpose, "assertionMethod", StringComparison.Ordinal)
             ? WebVhProofVerifier.ExtractWitnessDidKeyMultibase(proof.Value.VerificationMethod)
@@ -298,17 +229,20 @@ internal sealed class WitnessValidator
     /// transition that replaces or disables it.
     /// </summary>
     internal static bool RequiresWitness(
-        IReadOnlyList<LogEntryParameters> perEntryParams,
-        int upToIndex, CancellationToken ct = default, int fromIndex = 0)
+        IReadOnlyList<LogEntryParameters> perEntryParams, int upToIndex, CancellationToken ct = default)
+        => FindFirstWitnessRequiredIndex(perEntryParams, upToIndex, ct, fromIndex: 0) is not null;
+
+    internal static int? FindFirstWitnessRequiredIndex(
+        IReadOnlyList<LogEntryParameters> perEntryParams, int upToIndex, CancellationToken ct, int fromIndex)
     {
-        for (int i = fromIndex; i <= upToIndex; i++)
+        for (var index = fromIndex; index <= upToIndex; index++)
         {
             ct.ThrowIfCancellationRequested();
-            if (GetAuthorizingWitnessConfig(perEntryParams, i) is { Threshold: > 0 })
-                return true;
+            if (GetAuthorizingWitnessConfig(perEntryParams, index) is { Threshold: > 0 })
+                return index;
         }
 
-        return false;
+        return null;
     }
 
     private async Task<bool> HasApprovalAtOrAfterAsync(
@@ -447,75 +381,6 @@ internal sealed class WitnessValidator
         public int RequiredFromIndex { get; set; } = requiredFromIndex;
         public int Threshold { get; } = threshold;
         public IReadOnlyList<string> SignerKeys { get; } = signerKeys;
-    }
-
-    private sealed class TailPolicy
-    {
-        private readonly int _threshold;
-
-        public HashSet<string> SignerKeys { get; } = new(StringComparer.Ordinal);
-        public HashSet<string> Approvals { get; } = new(StringComparer.Ordinal);
-        public bool IsSatisfied => Approvals.Count >= _threshold;
-
-        public TailPolicy(WitnessConfig config, CancellationToken ct)
-        {
-            _threshold = config.Threshold;
-            foreach (var witness in config.Witnesses!)
-            {
-                ct.ThrowIfCancellationRequested();
-                SignerKeys.Add(WebVhProofVerifier.ExtractDidKeyMultibase(witness.Id)!);
-            }
-        }
-    }
-
-    // Index only the missing approvals for finished, unsatisfied policy runs. Each
-    // signer-to-policy registration is removed after contributing once or after completion.
-    private sealed class PendingPolicies
-    {
-        private readonly Dictionary<string, HashSet<TailPolicy>> _bySigner = new(StringComparer.Ordinal);
-
-        public int Count { get; private set; }
-
-        public bool Needs(string signer) => _bySigner.ContainsKey(signer);
-
-        public void Add(TailPolicy policy, CancellationToken ct)
-        {
-            Count++;
-            foreach (var signer in policy.SignerKeys)
-            {
-                ct.ThrowIfCancellationRequested();
-                if (policy.Approvals.Contains(signer))
-                    continue;
-                if (!_bySigner.TryGetValue(signer, out var policies))
-                    _bySigner[signer] = policies = [];
-                policies.Add(policy);
-            }
-        }
-
-        public void Approve(string signer, CancellationToken ct)
-        {
-            if (!_bySigner.Remove(signer, out var policies))
-                return;
-
-            foreach (var policy in policies)
-            {
-                ct.ThrowIfCancellationRequested();
-                policy.Approvals.Add(signer);
-                if (!policy.IsSatisfied)
-                    continue;
-
-                Count--;
-                foreach (var remainingSigner in policy.SignerKeys)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    if (_bySigner.TryGetValue(remainingSigner, out var pending)
-                        && pending.Remove(policy) && pending.Count == 0)
-                    {
-                        _bySigner.Remove(remainingSigner);
-                    }
-                }
-            }
-        }
     }
 
     private sealed class SignerCoverageState
