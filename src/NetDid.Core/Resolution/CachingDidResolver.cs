@@ -2,6 +2,7 @@ using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NetDid.Core.Model;
+using NetDid.Core.Parsing;
 
 namespace NetDid.Core.Resolution;
 
@@ -25,9 +26,22 @@ public sealed class CachingDidResolver : IDidResolver
     }
 
     public bool CanResolve(string did) => _inner.CanResolve(did);
+    public bool SupportsVersionNumber(string did) => _inner.SupportsVersionNumber(did);
 
     public async Task<DidResolutionResult> ResolveAsync(string did, DidResolutionOptions? options = null, CancellationToken ct = default)
     {
+        if (options?.VersionNumber is not null)
+        {
+            if (!DidParser.IsValid(did))
+                return DidResolutionResult.InvalidDid(did);
+            if (!SupportsVersionNumber(did))
+            {
+                return CanResolve(did)
+                    ? DidResolutionResult.InvalidOptions(did)
+                    : DidResolutionResult.MethodNotSupported(did);
+            }
+        }
+
         var cacheKey = ComputeCacheKey(did, options);
 
         if (_cache.TryGetValue(cacheKey, out DidResolutionResult? cached))
@@ -44,9 +58,6 @@ public sealed class CachingDidResolver : IDidResolver
         return result;
     }
 
-    private static string ComputeCacheKey(string did, DidResolutionOptions? options)
-    {
-        if (options is null) return did;
-        return $"{did}|{options.GetCacheDiscriminator()}";
-    }
+    private static (string Did, string? Options) ComputeCacheKey(string did, DidResolutionOptions? options) =>
+        (did, options?.GetCacheDiscriminator());
 }

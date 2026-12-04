@@ -11,6 +11,8 @@ namespace NetDid.Core.Resolution;
 /// </summary>
 public sealed class DefaultDidUrlDereferencer : IDidUrlDereferencer
 {
+    private const string VersionIdParameter = "versionId";
+    private const string VersionTimeParameter = "versionTime";
     private const string VersionNumberParameter = "versionNumber";
 
     private readonly IDidResolver _resolver;
@@ -26,16 +28,22 @@ public sealed class DefaultDidUrlDereferencer : IDidUrlDereferencer
             return DidUrlDereferencingResult.Error("invalidDidUrl");
 
         var accept = options?.Accept ?? DidContentTypes.JsonLd;
-        var queryParams = ParseQueryString(parsed.Query, out var duplicateVersionNumber);
-        var versionId = queryParams.GetValueOrDefault("versionId");
-        var versionTime = queryParams.GetValueOrDefault("versionTime");
-        int? versionNumber = null;
-        if (parsed.Did.Method == "webvh" && queryParams.TryGetValue(VersionNumberParameter, out var ordinal))
+        var queryParams = ParseQueryString(parsed.Query, out var duplicateNames);
+        var versionId = queryParams.GetValueOrDefault(VersionIdParameter);
+        var versionTime = queryParams.GetValueOrDefault(VersionTimeParameter);
+        if (duplicateNames.Contains(VersionIdParameter) || duplicateNames.Contains(VersionTimeParameter)
+            || duplicateNames.Contains(VersionNumberParameter) || (versionId is not null && versionTime is not null))
         {
-            if (duplicateVersionNumber || versionId is not null || versionTime is not null
+            return DidUrlDereferencingResult.Error("invalidOptions");
+        }
+
+        int? versionNumber = null;
+        if (queryParams.TryGetValue(VersionNumberParameter, out var ordinal))
+        {
+            if (versionId is not null || versionTime is not null
                 || ordinal.AsSpan().ContainsAnyExceptInRange('0', '9')
                 || !int.TryParse(ordinal, NumberStyles.None, CultureInfo.InvariantCulture, out var number)
-                || number <= 0)
+                || number <= 0 || !_resolver.SupportsVersionNumber(parsed.Did))
             {
                 return DidUrlDereferencingResult.Error("invalidOptions");
             }
@@ -282,21 +290,23 @@ public sealed class DefaultDidUrlDereferencer : IDidUrlDereferencer
         return DidUrlDereferencingResult.Success(filteredDoc, accept);
     }
 
-    private static Dictionary<string, string> ParseQueryString(string? query, out bool duplicateVersionNumber)
+    private static Dictionary<string, string> ParseQueryString(string? query, out HashSet<string> duplicateNames)
     {
-        duplicateVersionNumber = false;
+        duplicateNames = new(StringComparer.Ordinal);
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
         if (string.IsNullOrEmpty(query))
-            return new Dictionary<string, string>();
+            return result;
 
-        var result = new Dictionary<string, string>();
-        var pairs = query.Split('&');
-        foreach (var pair in pairs)
+        foreach (var pair in query.Split('&'))
         {
             var parts = pair.Split('=', 2);
             var name = HttpUtility.UrlDecode(parts[0]);
-            if (name == VersionNumberParameter && result.ContainsKey(name))
-                duplicateVersionNumber = true;
-            result[name] = parts.Length == 2 ? HttpUtility.UrlDecode(parts[1]) : string.Empty;
+            var value = parts.Length == 2 ? HttpUtility.UrlDecode(parts[1]) : string.Empty;
+            if (!result.TryAdd(name, value))
+            {
+                duplicateNames.Add(name);
+                result[name] = value;
+            }
         }
         return result;
     }

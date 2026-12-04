@@ -782,9 +782,10 @@ public class Issue135WitnessInteropTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Issue158_HistoricalResolution_AcceptsPrunedCumulativeWitnessProofs(bool byVersionTime)
+    [InlineData("versionId")]
+    [InlineData("versionTime")]
+    [InlineData("versionNumber")]
+    public async Task Issue158_HistoricalResolution_AcceptsPrunedCumulativeWitnessProofs(string selector)
     {
         var http = new MockWebVhHttpClient();
         var method = new DidWebVhMethod(http, logger: null,
@@ -837,11 +838,15 @@ public class Issue135WitnessInteropTests
             Entries = [laterProof]
         }));
 
-        var selectedIndex = byVersionTime ? 1 : 0;
+        var selectedIndex = selector == "versionId" ? 0 : 1;
         var selected = entries[selectedIndex];
-        var options = byVersionTime
-            ? new DidResolutionOptions { VersionTime = WebVhTimestamp.Format(selected.VersionTime), IncludeLog = true }
-            : new DidResolutionOptions { VersionId = selected.VersionId, IncludeLog = true };
+        var options = selector switch
+        {
+            "versionId" => new DidResolutionOptions { VersionId = selected.VersionId, IncludeLog = true },
+            "versionTime" => new DidResolutionOptions { VersionTime = WebVhTimestamp.Format(selected.VersionTime), IncludeLog = true },
+            "versionNumber" => new DidResolutionOptions { VersionNumber = selected.VersionNumber, IncludeLog = true },
+            _ => throw new ArgumentException("Unknown test selector.", nameof(selector))
+        };
 
         // The one-proof limit also requires metadata validation to reuse the witness verdict
         // from historical selection instead of charging the later proof again.

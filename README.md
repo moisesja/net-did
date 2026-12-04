@@ -812,10 +812,14 @@ original location. Richer resolution error details are tracked in #123.
 
 To resolve a did:webvh document at log entry 2, dereference its DID URL with `?versionNumber=2`
 or pass `new DidResolutionOptions { VersionNumber = 2 }` to `ResolveAsync`. The resolver
-validates the log through that entry. Supply a positive decimal integer within the `Int32`
-range. A malformed, empty, repeated, or combined ordinal selector returns `invalidOptions`.
-A valid ordinal beyond the log returns `notFound`. Use the ordinal on its own, without
-`versionId` or `versionTime`. [did:webvh v1.0 resolution](https://identity.foundation/didwebvh/v1.0/#read-resolve)
+validates the log through that entry. [did:webvh v1.0 resolution](https://identity.foundation/didwebvh/v1.0/#read-resolve)
+
+NetDid accepts a positive ASCII decimal ordinal within the `Int32` range. Leading zeros are
+allowed, so `02` selects entry 2. A valid ordinal beyond the log returns `notFound`. Use one
+version selector per request from `versionNumber`, `versionId`, and `versionTime`. NetDid
+returns `invalidOptions` for repeated or combined DID URL selectors, combined direct did:webvh
+selectors, and malformed or unsupported ordinals. Custom resolvers that implement ordinal
+selection opt in with `IDidResolver.SupportsVersionNumber(did)`.
 
 Resolution enforces did:webvh's per-entry SCID identity: the SCID segment of every validated entry's `state.id` must match the DID's SCID (only host/path may differ under portability). A signed log whose genesis or an intermediate entry claims a foreign SCID, or omits `state.id`, is rejected as `invalidDidLog`; historical resolution requires the selected prefix to pass controller validation independently. Witness proofs on later controller-validated entries can approve it.
 
