@@ -64,6 +64,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **did:ethr resolution deadline** (issue #160). Check the monotonic elapsed budget at RPC
+  boundaries and before successful return. An expired resolution returns `internalError` even
+  if timer cancellation is delayed while the RPC client returns completed tasks.
 - **did:webvh parameter validation** (issue #158). Resolve, Update, and Deactivate reject supplied
   histories containing negative TTL parameters or `portable: true` after genesis. Update also
   rejects a negative TTL option before signing.

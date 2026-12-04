@@ -88,14 +88,14 @@ public sealed class DidEthrMethod : DidMethodBase
     /// Cooperative overall deadline for one resolution. Internal so tests can shorten it.
     /// <see cref="AbandonableTaskExtensions.WaitAsyncObserved{T}"/> bounds every dependency
     /// await, so a pending client task that ignores cancellation cannot retain one
-    /// resolver continuation per call or resume abandoned resolver work later. The token
-    /// is additionally observed before and after dependency calls, while materializing
-    /// and processing dependency-owned collections, and before successful return, so
-    /// completed-task fast paths cannot silently return stale success.
+    /// resolver continuation per call or resume abandoned resolver work later. Checks
+    /// around dependency calls and before successful return observe both cancellation
+    /// and the elapsed monotonic budget, even when timer delivery is delayed. Checks
+    /// inside dependency-owned collections also observe cancellation.
     /// </summary>
     /// <remarks>
-    /// This is cancellation, not CPU preemption. Caller-visible waits stop at the
-    /// deadline, and bounded synchronous resolver work stops at its next token checkpoint.
+    /// Pending waits stop when cancellation is delivered. Synchronous resolver work
+    /// stops when it next observes cancellation or checks the elapsed budget.
     /// Code already executing synchronously — including JSON parsing, collection
     /// MoveNext/Dispose, sorting, or an injected client method before it returns a task —
     /// may run until that checkpoint. Size/count caps bound the shipped client's work;
@@ -103,6 +103,17 @@ public sealed class DidEthrMethod : DidMethodBase
     /// <see cref="Rpc.IEthereumRpcClient"/> implementation must isolate it in another process.
     /// </remarks>
     internal TimeSpan ResolutionDeadline { get; set; } = TimeSpan.FromSeconds(120);
+    internal TimeProvider ResolutionTimeProvider { get; set; } = TimeProvider.System;
+
+    private readonly struct ResolutionTimeLimit(TimeProvider clock, long started, TimeSpan budget)
+    {
+        public void ThrowIfExpired(CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (budget != Timeout.InfiniteTimeSpan && clock.GetElapsedTime(started) >= budget)
+                throw new OperationCanceledException("The did:ethr resolution deadline elapsed.", ct);
+        }
+    }
 
     // ── Create ────────────────────────────────────────────────────────────────
 
@@ -183,8 +194,11 @@ public sealed class DidEthrMethod : DidMethodBase
         // fan-out, so a slow-drip node cannot multiply per-request timeouts into hours.
         // When THIS token fires (not the caller's), ct.IsCancellationRequested is false,
         // so it falls through to internalError rather than propagating as cancellation.
-        using var deadlineCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        deadlineCts.CancelAfter(ResolutionDeadline);
+        var clock = ResolutionTimeProvider;
+        var budget = ResolutionDeadline;
+        var deadline = new ResolutionTimeLimit(clock, clock.GetTimestamp(), budget);
+        using var timeoutCts = new CancellationTokenSource(budget, clock);
+        using var deadlineCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
         try
         {
             // The client factory is an injected dependency: a throw from it is
@@ -200,10 +214,11 @@ public sealed class DidEthrMethod : DidMethodBase
             // never resume abandoned work (no post-deadline RPC fan-out on late
             // completion). The outer wrap below is defense in depth for any future
             // non-dependency await added to ResolveFromChainAsync.
+            deadline.ThrowIfExpired(deadlineCts.Token);
             var rpc = _rpcFactory.GetOrCreate(network);
             return await ResolveFromChainAsync(
                     did, identifier, network, rpc, versionBlockNumber, versionTime,
-                    deadlineCts.Token)
+                    deadline, deadlineCts.Token)
                 .WaitAsyncObserved(deadlineCts.Token);
         }
         catch (Exception) when (ct.IsCancellationRequested)
@@ -286,30 +301,30 @@ public sealed class DidEthrMethod : DidMethodBase
     private async Task<DidResolutionResult> ResolveFromChainAsync(
         string did, EthrIdentifier identifier, EthereumNetworkConfig network,
         IEthereumRpcClient rpc, ulong? versionBlockNumber,
-        DateTimeOffset? versionTime, CancellationToken ct)
+        DateTimeOffset? versionTime, ResolutionTimeLimit deadline, CancellationToken ct)
     {
         // WaitAsyncObserved deliberately lets an ALREADY-COMPLETED dependency task win
         // over an already-fired token, so a token-ignoring client that returns completed
         // tasks would otherwise drive the whole synchronous fast path (including the
-        // full history walk) past the deadline. Re-check the token explicitly BEFORE
-        // every dependency call (here and per iteration in the loops below) AND
+        // full history walk) past the deadline. Check the token and the elapsed budget
+        // before every dependency call (here and per iteration in the loops below) AND
         // immediately AFTER every await, before the result is parsed or processed —
         // a pre-call-only guard has a terminal-path hole: when cancellation fires
         // during the LAST dependency call there is no next iteration to observe it,
         // and resolution would return a stale success (PR #122 round 4).
-        ct.ThrowIfCancellationRequested();
+        deadline.ThrowIfExpired(ct);
         var chainId = await ResolveChainId(network, rpc, ct);
-        ct.ThrowIfCancellationRequested();
+        deadline.ThrowIfExpired(ct);
 
         ulong? finalizedBlock = null;
         EthrEventHistoryCacheKey? cacheKey = null;
         CachedEthrEventHistory? cachedHistory = null;
         if (_eventHistoryCache is not null && rpc is IEthereumFinalityRpcClient finalityRpc)
         {
-            ct.ThrowIfCancellationRequested();
+            deadline.ThrowIfExpired(ct);
             finalizedBlock = await finalityRpc.GetFinalizedBlockNumberAsync(ct)
                 .WaitAsyncObserved(ct);
-            ct.ThrowIfCancellationRequested();
+            deadline.ThrowIfExpired(ct);
             if (finalizedBlock is { } finalized)
             {
                 cacheKey = new EthrEventHistoryCacheKey(
@@ -320,10 +335,10 @@ public sealed class DidEthrMethod : DidMethodBase
 
         // changed(identity) → first block that has a relevant event
         var changedHex    = Erc1056Calls.Changed(identifier.IdentityAddress);
-        ct.ThrowIfCancellationRequested();
+        deadline.ThrowIfExpired(ct);
         var changedResult = await rpc.CallAsync(network.RegistryAddress, changedHex, ct)
             .WaitAsyncObserved(ct);
-        ct.ThrowIfCancellationRequested();
+        deadline.ThrowIfExpired(ct);
         var latestChange  = ParseChangedResult(changedResult);
 
         // Collect the FULL event history (walk from the latest change to genesis).
@@ -342,7 +357,9 @@ public sealed class DidEthrMethod : DidMethodBase
             await WalkEventChainAsync(
                 rpc, network.RegistryAddress, identifier.IdentityAddress,
                 latestChange, collectedEvents, cacheEligibleBlocks, finalizedBlock,
-                cachedHistory, ct);
+                cachedHistory, deadline, ct);
+
+        deadline.ThrowIfExpired(ct);
 
         if (cacheKey is { } key
             && finalizedBlock is { } finalizedThrough
@@ -383,9 +400,9 @@ public sealed class DidEthrMethod : DidMethodBase
             // reference clock (there is no other clock for a past block); this grants a
             // hostile node no power it lacks over validTo itself. Default (non-historical)
             // resolution uses the trusted local UtcNow below.
-            ct.ThrowIfCancellationRequested();
+            deadline.ThrowIfExpired(ct);
             var ts = await rpc.GetBlockTimestampAsync(version, ct).WaitAsyncObserved(ct);
-            ct.ThrowIfCancellationRequested();
+            deadline.ThrowIfExpired(ct);
             blockTimestamps[version] = ts;
             referenceTime = ToUtcTimestamp(ts, version);
         }
@@ -400,10 +417,10 @@ public sealed class DidEthrMethod : DidMethodBase
             {
                 // Per-iteration AND post-await: completed-task fast paths must not
                 // outrun the deadline, including on the FINAL iteration.
-                ct.ThrowIfCancellationRequested();
+                deadline.ThrowIfExpired(ct);
                 var bts = await rpc.GetBlockTimestampAsync(blockEvents.Key, ct)
                     .WaitAsyncObserved(ct);
-                ct.ThrowIfCancellationRequested();
+                deadline.ThrowIfExpired(ct);
                 blockTimestamps[blockEvents.Key] = bts;
                 if (previousTimestamp is { } prior && bts < prior)
                     throw new EthereumInteractionException(
@@ -444,13 +461,13 @@ public sealed class DidEthrMethod : DidMethodBase
         DateTimeOffset? updated = null;
         if (lastChangeBlock > 0)
             updated = ToUtcTimestamp(
-                await GetBlockTimestampCachedAsync(rpc, blockTimestamps, lastChangeBlock, ct),
+                await GetBlockTimestampCachedAsync(rpc, blockTimestamps, lastChangeBlock, deadline, ct),
                 lastChangeBlock);
 
         string? nextUpdate = null;
         if (nextVersionId is { } nextChangeBlock)
             nextUpdate = FormatIso8601Utc(ToUtcTimestamp(
-                await GetBlockTimestampCachedAsync(rpc, blockTimestamps, nextChangeBlock, ct),
+                await GetBlockTimestampCachedAsync(rpc, blockTimestamps, nextChangeBlock, deadline, ct),
                 nextChangeBlock));
 
         var meta = new DidDocumentMetadata
@@ -467,7 +484,7 @@ public sealed class DidEthrMethod : DidMethodBase
         // Final gate before SUCCESS: a caller that cancelled (or a deadline that
         // expired) during the last dependency call must never receive a document —
         // stale success is worse than a reported infrastructure failure.
-        ct.ThrowIfCancellationRequested();
+        deadline.ThrowIfExpired(ct);
         return new DidResolutionResult
         {
             DidDocument        = doc,
@@ -484,13 +501,13 @@ public sealed class DidEthrMethod : DidMethodBase
     /// </summary>
     private static async Task<ulong> GetBlockTimestampCachedAsync(
         IEthereumRpcClient rpc, Dictionary<ulong, ulong> cache, ulong blockNumber,
-        CancellationToken ct)
+        ResolutionTimeLimit deadline, CancellationToken ct)
     {
         if (cache.TryGetValue(blockNumber, out var cached))
             return cached;
-        ct.ThrowIfCancellationRequested();
+        deadline.ThrowIfExpired(ct);
         var ts = await rpc.GetBlockTimestampAsync(blockNumber, ct).WaitAsyncObserved(ct);
-        ct.ThrowIfCancellationRequested();
+        deadline.ThrowIfExpired(ct);
         cache[blockNumber] = ts;
         return ts;
     }
@@ -634,7 +651,7 @@ public sealed class DidEthrMethod : DidMethodBase
         List<CachedEthrEventBlock>? cacheEligibleBlocks,
         ulong? finalizedThroughBlock,
         CachedEthrEventHistory? cachedHistory,
-        CancellationToken ct)
+        ResolutionTimeLimit deadline, CancellationToken ct)
     {
         var currentBlock = fromBlock;
         var hops = 0;
@@ -693,13 +710,14 @@ public sealed class DidEthrMethod : DidMethodBase
             // Per-hop: a token-ignoring client returning already-completed tasks keeps
             // the walk synchronous, so the loop itself must observe cancellation or a
             // hostile chain runs its full hop budget after the deadline has fired.
-            ct.ThrowIfCancellationRequested();
-            var rawLogs = await rpc.GetLogsAsync(filter, ct).WaitAsyncObserved(ct)
-                ?? throw new EthereumInteractionException(
-                    $"did:ethr history for identity {identityAddress} returned a null log collection.");
+            deadline.ThrowIfExpired(ct);
+            var rawLogs = await rpc.GetLogsAsync(filter, ct).WaitAsyncObserved(ct);
             // Post-await: on the TERMINAL hop there is no next iteration to observe a
             // deadline that fired during the call — check before processing the result.
-            ct.ThrowIfCancellationRequested();
+            deadline.ThrowIfExpired(ct);
+            if (rawLogs is null)
+                throw new EthereumInteractionException(
+                    $"did:ethr history for identity {identityAddress} returned a null log collection.");
 
             var validated = ValidateEventBlock(
                 rawLogs, registryAddress, identityAddress, currentBlock, ct);

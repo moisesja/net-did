@@ -1617,6 +1617,10 @@ public sealed record DidEthrCreateOptions : DidCreateOptions
    `eth_getBlockByNumber` calls run under the same overall resolution deadline. A node-supplied
    timestamp beyond the representable range (after 9999-12-31T23:59:59Z) fails closed as
    `internalError` instead of silently wrapping to a pre-1970 instant.
+   Resolution checks the monotonic elapsed budget at RPC boundaries and before returning a
+   DID Document, even if timer cancellation has yet to arrive. Expiry returns `internalError`
+   with the resolution timeout message. Pending RPC waits use the linked cancellation token,
+   and caller cancellation takes precedence.
 6. Replay selected events chronologically to build the DID Document:
    - Each `DIDOwnerChanged` updates the controller.
    - Each `DIDDelegateChanged` adds/removes delegate verification methods (checking `validity` expiration against current block).

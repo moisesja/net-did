@@ -385,6 +385,11 @@ no error. Error codes use the legacy DID Spec Registries string vocabulary (`int
 `notFound`, …) shared by the whole library and the reference `ethr-did-resolver`; migration to
 the current W3C DID Resolution draft's RFC 9457 error-object model is tracked in issue #123.
 
+The did:ethr resolver checks its overall elapsed time before and after RPC calls and before
+returning a DID Document. Once the budget expires, it returns `internalError` with a timeout
+message. Pending RPC waits stop when cancellation is delivered, and caller cancellation
+propagates to the caller.
+
 ### Use an existing key
 
 ```csharp
