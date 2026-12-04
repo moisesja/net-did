@@ -50,23 +50,19 @@ public sealed record DidDocumentMetadata
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? VersionNumber { get; init; }
 
-    /// <summary>Watcher endpoints from the effective parameters of the selected did:webvh version.</summary>
-    [JsonPropertyName("watchers")]
+    /// <summary>Watcher endpoints from the last valid did:webvh log entry.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? Watchers { get; init; }
 
     /// <summary>Cache duration guidance in seconds for the selected did:webvh version, as a decimal string.</summary>
-    [JsonPropertyName("ttl")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Ttl { get; init; }
 
     /// <summary>The signed portability setting of the selected did:webvh version.</summary>
-    [JsonPropertyName("portable")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? Portable { get; init; }
 
-    /// <summary>Effective witness policy of the selected did:webvh version.</summary>
-    [JsonPropertyName("witness")]
+    /// <summary>Effective witness policy at the last valid did:webvh log entry.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DidWebVhWitnessMetadata? Witness { get; init; }
 
