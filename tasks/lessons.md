@@ -1,5 +1,12 @@
 # Lessons
 
+- For an identifier rejection test, keep every component other than the one under test valid.
+  A malformed SCID can prevent the resolver from reaching a domain or path rule. A transport
+  control should prove that a conforming identifier reaches the injected client. Compare method
+  syntax and URL transformation rules before treating a reclassified exception as full identifier
+  conformance. Record the tested head and updated verification counts after syncing branches.
+  (PR #156, review round 1.)
+
 - When a resolution change follows a method-specific example, compare the full metadata prose
   with the generic DID Core and current DID Resolution rules. Document divergences, migration
   signals, and the evidence for each behavior. Check Create and dereferencing alongside latest

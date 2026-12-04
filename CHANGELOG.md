@@ -65,8 +65,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deliberate departure from the literal did:webvh v1.0 last-valid-entry rule for a log with
   a later valid entry, consistent with four of five implementations that selected genesis
   in the [pinned DIF multi-update vector](https://github.com/decentralized-identity/didwebvh-test-suite/tree/f792ce4568c8c3efb3b6a055a1c2ba963dc00c35/vectors/multi-update).
-- **did:webvh identifier errors** (issue #139). Identifiers rejected by log URL validation
-  return `invalidDid` before fetching. Missing logs still return `notFound`.
+- **Behavior change: did:webvh identifier validation** (issue #139). Resolution now validates
+  the published SCID and the domain, port, and path before any fetch. Previously accepted malformed
+  identifiers, including short SCIDs, IP literals, single-label hosts, or invalid ports, return
+  `invalidDid`. Create and Update reject nonconforming locations before signing. To replace a
+  previously published nonconforming DID, create a new DID at a fully qualified DNS name because
+  the original location is bound into the signed log and SCID. Create emits `%3A` for a supplied
+  port separator, and resolution accepts either case. Missing logs still return `notFound`. Richer
+  resolution error metadata is tracked in #123.
 
 ## [4.0.0] - 2026-10-28
 

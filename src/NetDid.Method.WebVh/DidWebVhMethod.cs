@@ -170,15 +170,14 @@ public sealed class DidWebVhMethod : DidMethodBase
         var witnessProofs = SnapshotWitnessProofs(
             createOptions.WitnessProofs, nameof(createOptions.WitnessProofs), ct);
 
-        // Step 1: Build DID string with safe placeholder (valid DID syntax for object construction)
+        // Step 1: Validate the deployment location before computing the SCID. Canonicalize
+        // the encoded port separator before it becomes part of the signed identifier.
+        createOptions = createOptions with
+        {
+            Domain = DidUrlMapper.NormalizeCreateDomain(createOptions.Domain, createOptions.Path)
+        };
         var didTemplate = BuildDidTemplate(createOptions.Domain, createOptions.Path,
             ScidGenerator.SafePlaceholder);
-
-        // Validate that the resulting template maps to a safe HTTPS URL. This rejects
-        // unsafe domain/path inputs (userinfo, separators, traversal segments, invalid
-        // ports) at create time, before any artifacts are produced. Reuses the same
-        // validators that resolution applies — see DidUrlMapper.
-        _ = DidUrlMapper.MapToLogUrl(didTemplate);
 
         // Step 2: Build the DID Document with safe placeholder
         var docTemplate = BuildDocumentTemplate(didTemplate, createOptions);
@@ -217,6 +216,7 @@ public sealed class DidWebVhMethod : DidMethodBase
         // whose did:web projection is invalid (e.g. two services that collapse to one id there)
         // must fail before any signature is produced (issue #145).
         var did = didTemplate.Replace(ScidGenerator.SafePlaceholder, scid);
+        _ = DidUrlMapper.MapToLogUrl(did);
         var didValue = new Did(did);
         var didJsonContent = Encoding.UTF8.GetString(DidWebCompatibility.GenerateDidJson(did, finalEntry.State));
 
@@ -269,9 +269,9 @@ public sealed class DidWebVhMethod : DidMethodBase
             {
                 logUrl = DidUrlMapper.MapToLogUrl(did);
             }
-            catch (ArgumentException ex)
+            catch (Exception ex) when (ex is ArgumentException or UriFormatException)
             {
-                _logger.LogWarning(ex, "Invalid did:webvh identifier {Did}", did);
+                _logger.LogWarning("Invalid did:webvh identifier");
                 return DidResolutionResult.InvalidDid(did);
             }
 
