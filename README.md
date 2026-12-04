@@ -817,9 +817,8 @@ validates the log through that entry. [did:webvh v1.0 resolution](https://identi
 NetDid accepts a positive ASCII decimal ordinal within the `Int32` range. Leading zeros are
 allowed, so `02` selects entry 2. A valid ordinal beyond the log returns `notFound`. Use one
 version selector per request from `versionNumber`, `versionId`, and `versionTime`. NetDid
-returns `invalidOptions` for repeated or combined DID URL selectors, combined direct did:webvh
-selectors, and malformed or unsupported ordinals. Custom resolvers that implement ordinal
-selection opt in with `IDidResolver.SupportsVersionNumber(did)`.
+returns `invalidOptions` for mixed version selectors, malformed ordinals, and unsupported
+ordinal requests.
 
 Resolution enforces did:webvh's per-entry SCID identity: the SCID segment of every validated entry's `state.id` must match the DID's SCID (only host/path may differ under portability). A signed log whose genesis or an intermediate entry claims a foreign SCID, or omits `state.id`, is rejected as `invalidDidLog`; historical resolution requires the selected prefix to pass controller validation independently. Witness proofs on later controller-validated entries can approve it.
 
@@ -1046,7 +1045,15 @@ DID string
 
 ### DID URL Dereferencing
 
-`DefaultDidUrlDereferencer` implements the W3C DID Core section 7.2 algorithm: parse URL, resolve the base DID, then select resources by fragment, service ID or type query, or path. Supports `verificationRelationship` filtering and `text/uri-list` redirect with RFC 3986 URL resolution.
+`DefaultDidUrlDereferencer` parses the DID URL, resolves the base DID, and then selects
+resources by fragment, service ID or type, or path. It supports `verificationRelationship`
+filtering and `text/uri-list` redirects with RFC 3986 URL resolution.
+
+Repeating a recognized query parameter after decoding its name returns `invalidOptions`.
+This applies to `service`, `serviceType`, `relativeRef`, `versionId`, `versionTime`, and
+`versionNumber`. A service parameter can accompany a version selector. Standalone resolvers
+advertise ordinal selection with `IDidResolver.SupportsVersionNumber(did)`. Custom resolver
+decorators forward that capability call to their inner resolver.
 
 `DefaultVerificationMethodResolver.ResolveKeyAsync` checks decoded public-key lengths in
 Multikey and JWK, and validates SEC1 and BLS12-381 public points. Ed25519 and X25519 validation
