@@ -314,14 +314,13 @@ public sealed class DidWebVhMethod : DidMethodBase
             if (entries.Count == 0)
                 return DidResolutionResult.NotFound(did);
 
-            // Determine the target entry index before validation. For an exact historical target,
-            // validation below is intentionally limited to the selected prefix.
+            // The requested version must validate independently of any later metadata.
             var targetIndex = FindTargetIndex(entries, options);
             if (targetIndex < 0)
                 return DidResolutionResult.NotFound(did);
 
             // The resolver's current time for the future-skew bound (issue #131), observed once
-            // after the fetch so the prefix pass and the deactivation-tail pass below judge
+            // after the fetch so the selected-prefix and metadata-tail passes below judge
             // "the future" identically.
             var now = Clock.GetUtcNow();
 
@@ -368,52 +367,12 @@ public sealed class DidWebVhMethod : DidMethodBase
             // use the policy they declare; after activation, the prior effective policy governs
             // the transition. In particular, an entry cannot disable or replace the requirement
             // that authorizes that entry itself.
-            WitnessFile? witnessFile = null;
             WitnessValidator.VerificationSession? witnessSession = null;
-            bool anyEntryRequiresWitness = WitnessValidator.RequiresWitness(
-                perEntryParams, targetIndex);
-            if (anyEntryRequiresWitness)
+            if (WitnessValidator.RequiresWitness(perEntryParams, targetIndex, ct))
             {
-                var witnessUrl = DidUrlMapper.MapToWitnessUrl(did);
-                var witnessContent = await _httpClient.FetchWitnessFileAsync(witnessUrl, ct);
-
-                // Missing witness file is a validation failure when witnessing is required
-                if (witnessContent is null)
-                {
-                    return new DidResolutionResult
-                    {
-                        DidDocument = null,
-                        ResolutionMetadata = new DidResolutionMetadata
-                        {
-                            Error = "witnessValidationFailed"
-                        }
-                    };
-                }
-
-                witnessFile = WitnessValidator.ParseWitnessFile(
-                    witnessContent, out var witnessParseError, ct);
-                if (witnessFile is null)
-                {
-                    _logger.LogWarning(
-                        "did-witness.json for {Did} could not be parsed: {Reason}",
-                        did, witnessParseError);
-                    return new DidResolutionResult
-                    {
-                        DidDocument = null,
-                        ResolutionMetadata = new DidResolutionMetadata
-                        {
-                            Error = "witnessValidationFailed"
-                        }
-                    };
-                }
-
-                witnessSession = _witnessValidator.CreateSession(witnessFile, ct);
-                if (!await _witnessValidator.ValidateAllWitnessesAsync(
-                        witnessSession,
-                        entries,
-                        targetIndex,
-                        perEntryParams.ToList(),
-                        ct))
+                witnessSession = await FetchWitnessSessionAsync(did, ct);
+                if (witnessSession is null || !await _witnessValidator.ValidateAllWitnessesAsync(
+                        witnessSession, entries, targetIndex, perEntryParams, ct))
                 {
                     return new DidResolutionResult
                     {
@@ -426,64 +385,18 @@ public sealed class DidWebVhMethod : DidMethodBase
                 }
             }
 
-            // A directly requested deactivation entry suppresses the DID Document. For a prior
-            // version of a DID that was validly deactivated later, retain that historical
-            // document but mark its metadata deactivated as required by did:webvh v1.0. A parsed
-            // tail beyond the selected target that fails chain, identity, or witness validation
-            // does not contaminate that target's resolution artifacts.
             var isDeactivated = effectiveParams.Deactivated == true;
-            var deactivatedForMetadata = isDeactivated;
+            var lastValidIndex = targetIndex;
             if (!isDeactivated && targetIndex < entries.Count - 1)
             {
-                try
-                {
-                    // Per-entry state.id SCID consistency is enforced inside chain validation,
-                    // so a tail claiming a foreign identity fails here and is not asserted.
-                    var fullPerEntryParams = await _chainValidator.ValidateChainWithPerEntryParamsAsync(
-                        entries, entries.Count, now, ct);
-                    if (fullPerEntryParams[^1].Deactivated == true)
-                    {
-                        var fullChainWitnessesValid = true;
-                        if (WitnessValidator.RequiresWitness(fullPerEntryParams, entries.Count - 1))
-                        {
-                            if (witnessFile is null)
-                            {
-                                var witnessUrl = DidUrlMapper.MapToWitnessUrl(did);
-                                var witnessContent = await _httpClient.FetchWitnessFileAsync(witnessUrl, ct);
-                                if (witnessContent is not null)
-                                {
-                                    witnessFile = WitnessValidator.ParseWitnessFile(
-                                        witnessContent, out var tailParseError, ct);
-                                    if (witnessFile is null)
-                                    {
-                                        _logger.LogWarning(
-                                            "did-witness.json for {Did} could not be parsed: {Reason}",
-                                            did, tailParseError);
-                                    }
-                                }
-                            }
-
-                            if (witnessFile is not null && witnessSession is null)
-                                witnessSession = _witnessValidator.CreateSession(witnessFile, ct);
-
-                            fullChainWitnessesValid = witnessSession is not null &&
-                                await _witnessValidator.ValidateAllWitnessesAsync(
-                                    witnessSession,
-                                    entries,
-                                    entries.Count - 1,
-                                    fullPerEntryParams.ToList(),
-                                    ct);
-                        }
-
-                        deactivatedForMetadata = fullChainWitnessesValid;
-                    }
-                }
-                catch (Core.Exceptions.LogChainValidationException)
-                {
-                    // Historical resolution intentionally remains valid when a later tail is
-                    // corrupt; without a fully verified deactivation, do not assert metadata.
-                }
+                // Validate each later controller entry once. A later entry contributes current
+                // metadata only if its entire prefix satisfies the applicable witness policies.
+                await _chainValidator.ExtendValidPrefixAsync(entries, did, now, perEntryParams, ct);
+                lastValidIndex = await FindLastValidMetadataIndexAsync(
+                    did, entries, targetIndex, perEntryParams, witnessSession, ct);
             }
+
+            var currentParameters = perEntryParams[lastValidIndex];
 
             IReadOnlyDictionary<string, object>? artifacts = null;
             if (options?.IncludeLog == true)
@@ -523,14 +436,13 @@ public sealed class DidWebVhMethod : DidMethodBase
                     VersionTime = targetEntry.VersionTime,
                     Scid = scid,
                     VersionNumber = targetEntry.VersionNumber,
-                    Deactivated = deactivatedForMetadata ? true : null,
-                    // The selected prefix has passed chain and witness validation.
-                    Watchers = effectiveParams.Watchers is { Count: > 0 } watchers
+                    Deactivated = currentParameters.Deactivated == true ? true : null,
+                    Watchers = currentParameters.Watchers is { Count: > 0 } watchers
                         ? Array.AsReadOnly(watchers.ToArray())
                         : Array.Empty<string>(),
                     Ttl = (effectiveParams.Ttl ?? 3600).ToString(CultureInfo.InvariantCulture),
                     Portable = effectiveParams.Portable ?? false,
-                    Witness = ProjectWitnessMetadata(effectiveParams.Witness)
+                    Witness = ProjectWitnessMetadata(currentParameters.Witness)
                 },
                 Artifacts = artifacts
             };
@@ -559,6 +471,60 @@ public sealed class DidWebVhMethod : DidMethodBase
             _logger.LogWarning(ex, "Resolution failed for {Did}", did);
             return DidResolutionResult.NotFound(did);
         }
+    }
+
+    private async Task<WitnessValidator.VerificationSession?> FetchWitnessSessionAsync(
+        string did, CancellationToken ct)
+    {
+        var content = await _httpClient.FetchWitnessFileAsync(DidUrlMapper.MapToWitnessUrl(did), ct);
+        ct.ThrowIfCancellationRequested();
+        if (content is null)
+            return null;
+
+        var file = WitnessValidator.ParseWitnessFile(content, out var parseError, ct);
+        if (file is null)
+        {
+            _logger.LogWarning("did-witness.json for {Did} could not be parsed: {Reason}", did, parseError);
+            return null;
+        }
+
+        return _witnessValidator.CreateSession(file, ct);
+    }
+
+    private async Task<int> FindLastValidMetadataIndexAsync(
+        string did, IReadOnlyList<LogEntry> entries, int selectedIndex,
+        IReadOnlyList<LogEntryParameters> validatedParameters,
+        WitnessValidator.VerificationSession? witnessSession, CancellationToken ct)
+    {
+        var firstLaterIndex = selectedIndex + 1;
+        var lastControllerValidatedIndex = validatedParameters.Count - 1;
+        if (!WitnessValidator.RequiresWitness(validatedParameters, lastControllerValidatedIndex, ct, firstLaterIndex))
+            return lastControllerValidatedIndex;
+
+        if (witnessSession is null)
+        {
+            try
+            {
+                witnessSession = await FetchWitnessSessionAsync(did, ct);
+            }
+            catch (Exception) when (!ct.IsCancellationRequested)
+            {
+                // An unavailable optional witness file cannot invalidate the selected version.
+                _logger.LogWarning("Could not load did-witness.json for later metadata for {Did}", did);
+            }
+        }
+
+        ct.ThrowIfCancellationRequested();
+        // The latest cumulative proofs can satisfy a long history with fewer verifications.
+        if (witnessSession is not null && await _witnessValidator.ValidateAllWitnessesAsync(
+                witnessSession, entries, lastControllerValidatedIndex, validatedParameters, ct,
+                fromIndex: firstLaterIndex))
+        {
+            return lastControllerValidatedIndex;
+        }
+
+        return await _witnessValidator.FindLastWitnessedTailIndexAsync(
+            witnessSession, entries, selectedIndex, validatedParameters, ct);
     }
 
     protected override async Task<DidUpdateResult> UpdateCoreAsync(
@@ -614,8 +580,7 @@ public sealed class DidWebVhMethod : DidMethodBase
         // to different stages of the operation.
         var newParams = BuildUpdateParameters(updateOptions.ParameterUpdates);
 
-        if (newParams.Ttl is < 0)
-            throw new ArgumentOutOfRangeException(nameof(options), "did:webvh TTL must be non-negative.");
+        LogChainValidator.ValidateTtl(newParams.Ttl, entries.Count + 1);
         if (newParams.UpdateKeys is { } declaredUpdateKeys)
             LogChainValidator.ValidateUpdateKeys(declaredUpdateKeys, entries.Count + 1);
         if (newParams.Watchers is { } declaredWatchers)

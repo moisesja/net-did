@@ -138,10 +138,46 @@ public class Issue117MetadataCanonicalTimestampTests
         var json = JsonSerializer.SerializeToElement(metadata);
         var properties = metadata.ToPropertyDictionary();
 
-        foreach (var name in new[] { "watchers", "ttl", "portable", "witness" })
+        foreach (var name in new[] { "Watchers", "Ttl", "Portable", "Witness" })
         {
             json.TryGetProperty(name, out _).Should().BeFalse();
-            properties.Should().NotContainKey(name);
+            properties.Should().NotContainKey(JsonNamingPolicy.CamelCase.ConvertName(name));
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Issue158_WebVhMetadata_UsesTheConfiguredJsonNamingPolicy(bool camelCase)
+    {
+        const string witness = "did:key:zWitness";
+        var metadata = new DidDocumentMetadata
+        {
+            Scid = "scid",
+            VersionNumber = 1,
+            Watchers = ["https://example.com/watcher"],
+            Ttl = "0",
+            Portable = false,
+            Witness = new DidWebVhWitnessMetadata
+            {
+                Threshold = "1",
+                Witnesses = [new(witness)]
+            }
+        };
+        var policy = camelCase ? JsonNamingPolicy.CamelCase : null;
+        var json = JsonSerializer.SerializeToElement(metadata, new JsonSerializerOptions
+        {
+            PropertyNamingPolicy = policy
+        });
+        string Name(string name) => policy?.ConvertName(name) ?? name;
+
+        json.GetProperty(Name("Scid")).GetString().Should().Be("scid");
+        json.GetProperty(Name("VersionNumber")).GetInt32().Should().Be(1);
+        json.GetProperty(Name("Watchers"))[0].GetString().Should().Be("https://example.com/watcher");
+        json.GetProperty(Name("Ttl")).GetString().Should().Be("0");
+        json.GetProperty(Name("Portable")).GetBoolean().Should().BeFalse();
+        var policyJson = json.GetProperty(Name("Witness"));
+        policyJson.GetProperty(Name("Threshold")).GetString().Should().Be("1");
+        policyJson.GetProperty(Name("Witnesses"))[0].GetProperty(Name("Id")).GetString().Should().Be(witness);
     }
 }

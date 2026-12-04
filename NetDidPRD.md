@@ -1267,7 +1267,7 @@ well-known placeholder string (`{SCID}`) that stands in for the real SCID during
    SCID-bearing values and verify the SCID. The SCID and genesis entry hash MUST NOT be conflated.
 5. For every validated entry, genesis included, require `versionTime` to be no more than 5 minutes ahead of the resolver's current time, observed once per resolution (issue #131; see the timestamp rules above). For each subsequent entry: require `versionTime` to be strictly later than the previous entry, validate **every** supplied controller proof (required type/cryptosuite/purpose, valid signature, signer verbatim in the active `updateKeys` — one authorized signer authorizes the entry, but any invalid or unauthorized extra proof invalidates it; see §7.4), verify the hash chain links to the previous entry, and verify parameter constraints (pre-rotation key commitments and witness policy shape). The same universal proof rule applies to the genesis entry against its own declared `updateKeys`.
 6. **Bind the DID's self-certifying SCID to the genesis (issue #82).** The SCID segment of the requested DID string MUST equal the genesis entry's SCID (`entries[0].Parameters.Scid`, already proven equal to the recomputed genesis hash by step 4). The target entry's `state.id` (an author-controlled field) matching `did` is necessary but **not** sufficient: without the SCID check, a host/CDN/MITM adversary can serve a self-consistent genesis signed by their own key with `state.id` set to the victim's DID and impersonate it, collapsing did:webvh's security to plain did:web. Reject with `invalidDidLog` on mismatch.
-   - **Per-entry SCID identity (issue #101).** did:webvh v1.0 additionally requires the SCID segment of `state.id` to be byte-for-byte identical to `parameters.scid` **for every entry, not just the first**, "independently of whether portability is enabled" — only the host/path portion may change under portability. `LogChainValidator` enforces this for the genesis and every subsequent validated entry (an entry whose `state.id` carries a foreign SCID, is not a `did:webvh` DID, or omits `state.id` fails chain validation → `invalidDidLog`). Because historical resolution validates only the prefix through the selected version (step 9), a corrupt later tail does not revoke an already-established version; latest resolution validates the whole chain.
+   - **Per-entry SCID identity (issue #101).** did:webvh v1.0 additionally requires the SCID segment of `state.id` to be byte-for-byte identical to `parameters.scid` **for every entry, not just the first**, "independently of whether portability is enabled" — only the host/path portion may change under portability. `LogChainValidator` enforces this for the genesis and every subsequent validated entry (an entry whose `state.id` carries a foreign SCID, is not a `did:webvh` DID, or omits `state.id` fails chain validation → `invalidDidLog`). Historical resolution requires the selected prefix to validate independently of later parsed entries (step 9). Validation may continue for current metadata. Latest resolution requires validation of the full chain.
 7. Validate every explicitly declared witness policy before it can take effect, at genesis and on every later transition. The disabling form is the empty object `{}`. A configured policy MUST contain both `threshold` and a non-empty `witnesses` list; `threshold` MUST be in the inclusive range `1..count(distinct witness ids)`; every id MUST already be Unicode NFC-normalized, MUST be unique under ordinal comparison in that canonical form, MUST be a bare `did:key` DID, and MUST encode an Ed25519 key compatible with `eddsa-jcs-2022`. Missing fields, duplicate or non-canonical ids, zero/negative/out-of-range thresholds, malformed keys, and unsupported key types invalidate the log rather than being coerced to “no witnesses.”
 8. Determine the witness authority for every entry. Genesis is governed by the witness policy it declares. The first later entry that changes from no active witnesses to a configured policy is immediately governed by that new policy and MUST itself be witnessed. Once a policy is active, it governs the entry that lowers, removes, or replaces it, and the replacement takes effect only after that entry is published. If any entry through the requested version requires witnessing, fetch `did-witness.json` and validate cumulative witness coverage against those authorizing policies. `did-witness.json` is a JSON array of `{ "versionId": ..., "proof": [...] }` entries (the member is `proof`, singular, per did:webvh v1.0 — issue #135), parsed strictly: UTF-8, duplicate JSON members rejected, and a parse failure is logged with its reason before resolution reports `witnessValidationFailed`.
 
@@ -1275,7 +1275,7 @@ well-known placeholder string (`{SCID}`) that stands in for the real SCID during
 
    A version's proofs may be split across duplicate-`versionId` entries (the ts reference implementation authors one entry per proof) and are aggregated. Semantically identical proofs are deduplicated by the JCS-canonical complete proof object, so whitespace, property order, or parsed-versus-programmatic provenance cannot multiply an approval or grow a republished artifact; signature-bound extensions remain part of identity. Proof-less entries and proofs without the optional `created` member are tolerated and simply contribute no approvals or verify without `created`, respectively. Count a configured witness only after its proof verifies and binds to the exact configured `did:key` signer (never a `verificationMethod` prefix), and count each distinct signer at most once per required entry.
 
-   Witness validation is indexed and near-linear in the chain plus relevant proof candidates: it validates each distinct inherited policy object once, indexes configured signer membership once per validation pass, advances each signer's descending-version coverage cursor monotonically instead of rescanning every suffix, and orders only the selected dependency closure rather than rescanning the full same-version bucket. Cancellation is observed before and after bounded JSON/JCS operations and throughout library-owned indexing, policy, proof, and dependency-array loops. One resolution-local verification ledger — not a process singleton or a fresh budget per validation pass — is reused for both the requested historical prefix and the optional deactivation-tail check. Its configurable cryptographic-work budget (default 1024) charges the actual proof-closure size sent through the pipeline and fails closed when exhausted. Direct callers set both budgets with `new DidWebVhMethod(client, logger: null, maxControllerProofsPerEntry: controllerValue, maxWitnessProofVerifications: witnessValue)`; DI callers use the additive, binary-compatible `builder.AddDidWebVh(httpClientOptions: null, maxControllerProofsPerEntry: controllerValue, maxWitnessProofVerifications: witnessValue)` overload. Existing constructor and registration signatures retain the default witness budget.
+   Witness validation is indexed and near-linear in the chain plus relevant proof candidates: it validates each distinct inherited policy object once, indexes configured signer membership once per validation pass, advances each signer's descending-version coverage cursor monotonically instead of rescanning every suffix, and orders only the selected dependency closure rather than rescanning the full same-version bucket. Cancellation is observed before and after bounded JSON/JCS operations and throughout library-owned indexing, policy, proof, and dependency-array loops. One resolution-local verification ledger — not a process singleton or a fresh budget per validation pass — is reused for both the requested historical prefix and the optional current-metadata tail check. Its configurable cryptographic-work budget (default 1024) charges the actual proof-closure size sent through the pipeline and fails closed when exhausted. Direct callers set both budgets with `new DidWebVhMethod(client, logger: null, maxControllerProofsPerEntry: controllerValue, maxWitnessProofVerifications: witnessValue)`; DI callers use the additive, binary-compatible `builder.AddDidWebVh(httpClientOptions: null, maxControllerProofsPerEntry: controllerValue, maxWitnessProofVerifications: witnessValue)` overload. Existing constructor and registration signatures retain the default witness budget.
 9. Return a projected DID Document from the selected valid entry. The projection preserves every
    controller-defined service and adds either missing did:webvh implicit service: `#files` with
    type `relativeRef` and the HTTPS resource-directory endpoint, and `#whois` with type
@@ -1302,25 +1302,33 @@ well-known placeholder string (`{SCID}`) that stands in for the real SCID during
    requiring the caller to request the log. Full-document dereferencing carries both fields into
    content metadata. Unset method-specific properties are omitted from JSON and the metadata
    dictionary. Existing common properties retain their existing null serialization behavior.
-   did:webvh resolution and full-document dereferencing include effective `watchers`, `ttl`,
-   `witness`, and `portable` from the selected, verified prefix (issue #158). A new watcher
-   array replaces the previous array, including an explicit empty array. Absent settings report
-   `[]` watchers, `"3600"` for the TTL, `{}` for witnessing, and `false` for portability. TTL
-   and the active witness threshold are invariant decimal strings in metadata. The active witness
-   object contains `threshold` and `witnesses` entries with `id` values. `portable` reports the
-   verified controller setting. Portability operations such as domain relocation remain unsupported.
-   Only genesis may set `portable: true`. Resolve, Update, and Deactivate reject supplied histories
-   that violate this rule or contain a negative TTL. Update also rejects a negative TTL option before
-   signing. A TTL of `"0"` conveys the controller's no-cache guidance. NetDid's cache policy is
-   configured independently. These four fields describe verified resolution state. Create can author
-   a witness policy whose proofs will be published later, so its metadata remains limited to the
-   authored genesis identity and timestamps.
+   did:webvh resolution and full-document dereferencing expose effective `watchers` and `witness`
+   from the last valid log entry (issue #158). `ttl`, `portable`, and the version metadata
+   describe the selected verified entry. A new watcher array replaces the previous array,
+   including an explicit empty array. Absent settings report `[]` watchers, `"3600"` for TTL,
+   `{}` for witnessing, and `false` for portability. TTL and the active witness threshold are
+   invariant decimal strings in metadata. The active witness object contains `threshold` and
+   `witnesses` entries with `id` values. `portable` reports the signed controller policy.
+   Relocation remains unsupported. These four fields describe verified resolution state. Create
+   reports the authored genesis identity and timestamps because witness publication may follow it.
+   JSON serialization follows the caller's naming policy. The metadata dictionary uses camelCase.
+   [did:webvh v1.0 Read (Resolve)](https://identity.foundation/didwebvh/v1.0/#read-resolve)
 
-   For historical queries, this metadata describes the requested verified version. The literal
-   did:webvh v1.0 metadata text describes `watchers` and `witness` at the last valid log entry.
-   NetDid uses the requested prefix for those fields so that a historical resolution makes no
-   assertion about an authentication or watcher policy from later history. Signed log parameters
+   For a historical query, the selected prefix must satisfy controller and witness validation
+   independently. Resolution extends through later parsed, controller-validated entries for the same
+   DID and uses the latest prefix whose witness obligations are met. Later cumulative witness
+   proofs can cover earlier versions, and all checks share the selected prefix's verification
+   budget. If a later witness file is unavailable or a parsed tail fails validation, return the
+   last verified parameters. Caller cancellation propagates. A verified later deactivation marks
+   historical metadata and retains the historically selected DID document. Signed log parameters
    keep their original representation. [did:webvh v1.0 Read (Resolve)](https://identity.foundation/didwebvh/v1.0/#read-resolve)
+
+   Only genesis may set `portable: true`. Resolve, Update, and Deactivate validate this rule and
+   require non-negative TTL. Update applies the same TTL check before signing. The log TTL
+   accepts values up to 2,147,483,647 seconds. Omission inherits the prior TTL or uses 3,600
+   at genesis. The parser rejects explicit legacy `null`. The value `"0"` conveys the
+   controller's no-cache guidance. NetDid's cache policy is configured independently.
+   [RFC 2181 §8](https://www.rfc-editor.org/rfc/rfc2181#section-8)
 
    Resolution uses the genesis timestamp for `created` and the selected validated entry's
    timestamp for `updated` (issue #138). Create and resolution of genesis report the same

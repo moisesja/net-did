@@ -517,7 +517,13 @@ public static class LogEntrySerializer
         if (element.TryGetProperty("portable", out var p))
             portable = p.GetBoolean();
         if (element.TryGetProperty("ttl", out var t))
-            ttl = t.GetInt32();
+        {
+            if (t.ValueKind == JsonValueKind.Null)
+                throw new FormatException("The did:webvh TTL parameter does not accept legacy null.");
+            if (t.ValueKind != JsonValueKind.Number || !t.TryGetInt32(out var parsedTtl))
+                throw new FormatException("The did:webvh TTL parameter must be an integer from 0 to 2147483647.");
+            ttl = parsedTtl;
+        }
         if (element.TryGetProperty("witness", out var w))
             witness = ParseWitnessConfig(w);
 

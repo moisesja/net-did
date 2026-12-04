@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Json.Nodes;
 using AwesomeAssertions;
 using NetDid.Core.Model;
 using NetDid.Method.WebVh;
@@ -63,6 +64,19 @@ public class LogEntrySerializerTests
 
         parsed.Should().HaveCount(1);
         parsed[0].VersionId.Should().Be(entry.VersionId);
+    }
+
+    [Theory]
+    [InlineData("2147483648", "*0 to 2147483647*")]
+    [InlineData("null", "*legacy null*")]
+    public void Issue158_Deserialize_RejectsUnsupportedTtlValues(string ttl, string expectedDiagnostic)
+    {
+        var json = JsonNode.Parse(LogEntrySerializer.Serialize(CreateSampleEntry()))!;
+        json["parameters"]!["ttl"] = JsonNode.Parse(ttl);
+
+        var deserialize = () => LogEntrySerializer.DeserializeEntry(json.ToJsonString());
+
+        deserialize.Should().Throw<FormatException>().WithMessage(expectedDiagnostic);
     }
 
     [Fact]
