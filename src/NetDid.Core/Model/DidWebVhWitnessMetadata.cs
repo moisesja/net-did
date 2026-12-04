@@ -6,17 +6,15 @@ namespace NetDid.Core.Model;
 public sealed record DidWebVhWitnessMetadata
 {
     /// <summary>The number of required witness approvals, as a decimal string.</summary>
-    [JsonPropertyName("threshold")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Threshold { get; init; }
 
     /// <summary>The witnesses in the active policy.</summary>
-    [JsonPropertyName("witnesses")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<Entry>? Witnesses { get; init; }
 
     /// <summary>A witness identified by its DID.</summary>
-    public sealed record Entry([property: JsonPropertyName("id")] string Id);
+    public sealed record Entry(string Id);
 
     internal IReadOnlyDictionary<string, object> ToPropertyDictionary()
     {

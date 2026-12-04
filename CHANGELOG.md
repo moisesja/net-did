@@ -51,11 +51,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   numeric `versionNumber`, a DIF interoperability extension beyond did:webvh v1.0 metadata. The
   current DID Resolution draft permits numbers, while DID Core 1.0 §7.3 excluded them. Both properties
   are populated at creation and on resolution, including historical resolution.
-- **Effective did:webvh metadata** (issue #158). Resolution and full-document dereferencing expose
-  the verified selected version's watcher list, TTL, witness policy, and portability flag. TTL and
-  witness threshold use decimal strings. Historical responses use the selected prefix, while
-  did:webvh v1.0 describes `watchers` and `witness` at the last valid entry. The portability flag
-  reports controller policy and does not add relocation support.
+- **Behavior change: effective did:webvh metadata** (issue #158). Resolution and full-document
+  dereferencing now expose `watchers` and `witness` from the last valid log entry, including for
+  historical queries. The selected version supplies `ttl`, `portable`, and the document. Verified
+  later deactivation also appears in historical metadata. TTL and the witness threshold use
+  decimal strings. The portability flag represents controller policy. Relocation remains unsupported.
 - **did:webvh ordinal selection** (issue #159). Use `DidResolutionOptions.VersionNumber` or
   `?versionNumber=N` to resolve the authenticated log entry at a positive ordinal. Malformed or
   combined ordinal selectors return `invalidOptions`. A requested ordinal beyond the log returns
@@ -67,9 +67,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **did:ethr resolution deadline** (issue #160). Check the monotonic elapsed budget at RPC
   boundaries and before successful return. An expired resolution returns `internalError` even
   if timer cancellation is delayed while the RPC client returns completed tasks.
-- **did:webvh parameter validation** (issue #158). Resolve, Update, and Deactivate reject supplied
-  histories containing negative TTL parameters or `portable: true` after genesis. Update also
-  rejects a negative TTL option before signing.
+- **Behavior change: did:webvh parameter validation** (issue #158). Resolve, Update, and Deactivate
+  validate non-negative TTL and require `portable: true` to appear only at genesis. Update
+  validates the same TTL constraint before signing. The supported log TTL range is 0 through
+  2,147,483,647 seconds. Omission inherits the previous TTL or the method default. Explicit
+  legacy `null` is rejected.
 - **Behavior change: did:webvh genesis timestamp** (issue #138). Create and successful
   resolution of genesis return `updated` equal to `created`, following the
   [did:webvh v1.0 example](https://identity.foundation/didwebvh/v1.0/#read-resolve).
