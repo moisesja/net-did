@@ -1,226 +1,182 @@
 using System.Globalization;
 using System.Net;
+using System.Text.RegularExpressions;
+using NetCid;
 using NetDid.Core.Parsing;
 
 namespace NetDid.Method.WebVh;
 
 /// <summary>
-/// Maps a did:webvh DID to its HTTPS URL for did.jsonl retrieval.
-///
-/// did:webvh:SCID:domain           -> https://domain/.well-known/did.jsonl
-/// did:webvh:SCID:domain:path      -> https://domain/path/did.jsonl
-/// did:webvh:SCID:domain%3A8443    -> https://domain:8443/.well-known/did.jsonl
+/// Validates did:webvh identifiers and maps them to HTTPS locations.
 /// </summary>
-public static class DidUrlMapper
+public static partial class DidUrlMapper
 {
+    private const string MethodPrefix = "did:webvh:";
+    private const string EncodedPortSeparator = "%3A";
+    private const string PercentEncodedOctet = "%[0-9A-Fa-f]{2}";
+
+    private static readonly IdnMapping DnsIdnMapping = new() { UseStd3AsciiRules = true };
+
+    [GeneratedRegex(@"\A(?:[A-Za-z0-9-]|" + PercentEncodedOctet + @")+(?:\.(?:[A-Za-z0-9-]|" + PercentEncodedOctet + @")+)+\z")]
+    private static partial Regex EncodedDnsName();
+
+    [GeneratedRegex(@"\A(?:[A-Za-z0-9._-]|" + PercentEncodedOctet + @")+\z")]
+    private static partial Regex EncodedPathSegment();
+
     /// <summary>Map a did:webvh DID to the HTTPS URL of its did.jsonl file.</summary>
-    public static Uri MapToLogUrl(string did) => BuildHttpsUrl(did, "did.jsonl");
+    public static Uri MapToLogUrl(string did) => MapToHttpsUrl(did, "did.jsonl");
 
     /// <summary>Map a did:webvh DID to the HTTPS URL of its did-witness.json file.</summary>
-    public static Uri MapToWitnessUrl(string did) => BuildHttpsUrl(did, "did-witness.json");
+    public static Uri MapToWitnessUrl(string did) => MapToHttpsUrl(did, "did-witness.json");
 
     /// <summary>
-    /// Map a did:webvh DID to the HTTPS directory that contains its resources. Unlike log
-    /// retrieval, a root DID uses the origin root rather than <c>/.well-known/</c>.
+    /// Map a did:webvh DID to the HTTPS directory that contains its resources. A root
+    /// DID uses the origin root.
     /// </summary>
-    internal static Uri MapToResourceBaseUrl(string did)
-    {
-        var (domain, path) = ExtractDomainAndPath(did);
-        var (host, port) = ValidateDomain(domain, did);
-        var segments = ValidatePathSegments(path, did);
+    internal static Uri MapToResourceBaseUrl(string did) => MapToHttpsUrl(did, filename: null);
 
-        var builder = new UriBuilder("https", host) { Port = port ?? -1 };
-        builder.Path = segments.Count == 0
-            ? "/"
-            : "/" + string.Join("/", segments) + "/";
-        return builder.Uri;
+    /// <summary>Read the SCID component without applying the URL mapping rules.</summary>
+    public static string ExtractScid(string did) => SplitIdentifier(did).Scid;
+
+    /// <summary>Read the encoded domain component, including an optional port, as written in the DID.</summary>
+    public static string ExtractDomain(string did) => SplitIdentifier(did).Domain;
+
+    /// <summary>Read the optional encoded deployment path, joined with slashes.</summary>
+    public static string? ExtractPath(string did) => SplitIdentifier(did).Path;
+
+    // Creation validates the location before the SCID is computed. The unpublished
+    // placeholder is never accepted by the public URL mappers.
+    internal static string NormalizeCreateDomain(string domain, string? path)
+    {
+        _ = BuildHttpsUrl(domain, path, "did.jsonl");
+        return domain.Replace("%3a", EncodedPortSeparator, StringComparison.Ordinal);
     }
 
-    /// <summary>Extract the SCID from a did:webvh DID.</summary>
-    public static string ExtractScid(string did)
+    private static Uri MapToHttpsUrl(string did, string? filename)
     {
-        var msid = DidParser.ExtractMethodSpecificId(did)
-            ?? throw new ArgumentException($"Cannot extract SCID from: {did}");
-        // method-specific-id = SCID:domain[:path]
-        var firstColon = msid.IndexOf(':');
-        if (firstColon < 0)
-            throw new ArgumentException($"Invalid did:webvh format — missing domain: {did}");
-        return msid[..firstColon];
-    }
-
-    /// <summary>Extract the domain from a did:webvh DID.</summary>
-    public static string ExtractDomain(string did)
-    {
-        return ExtractDomainAndPath(did).Domain;
-    }
-
-    /// <summary>Extract the optional path from a did:webvh DID.</summary>
-    public static string? ExtractPath(string did)
-    {
-        return ExtractDomainAndPath(did).Path;
-    }
-
-    /// <summary>
-    /// Validate the domain segment of a did:webvh DID. Returns the decoded host
-    /// and optional port. Throws <see cref="ArgumentException"/> on any unsafe input.
-    /// Used both by URL mapping (resolve) and by create-time options validation.
-    /// </summary>
-    internal static (string Host, int? Port) ValidateDomain(string raw, string did)
-    {
-        if (string.IsNullOrEmpty(raw))
-            throw new ArgumentException($"Invalid did:webvh — empty domain: {did}");
-
-        // Decode the spec-mandated percent-encoding (only %3A for the host/port colon
-        // is expected by the did:webvh spec). Any other decoded char that is unsafe
-        // in a URI authority must be rejected to prevent host pivots and path
-        // injection (e.g. %40 -> '@', %2F -> '/', %5C -> '\').
-        var decoded = Uri.UnescapeDataString(raw);
-
-        foreach (var c in decoded)
+        var (scid, domain, path) = SplitIdentifier(did);
+        if (scid.Length != 46
+            || !Multibase.TryDecode("z" + scid, out var bytes, out _)
+            || bytes.Length != 34
+            || !Multihash.TryDecode(bytes, out var code, out var digest)
+            || code != MultihashCode.Sha2_256
+            || digest?.Length != 32)
         {
-            if (IsUnsafeAuthorityChar(c))
-                throw new ArgumentException(
-                    $"Invalid did:webvh domain — unsafe character '{c}': {did}");
+            throw new ArgumentException("A did:webvh SCID must be a 46-character base58btc SHA-256 multihash.", nameof(did));
         }
 
-        string host;
+        return BuildHttpsUrl(domain, path, filename);
+    }
+
+    private static Uri BuildHttpsUrl(string domain, string? path, string? filename)
+    {
+        var (host, port) = ValidateDomain(domain);
+        var segments = ValidatePathSegments(path);
+        var directory = filename is null ? "/" : "/.well-known/";
+        if (segments.Length > 0)
+            directory = "/" + string.Join('/', segments) + "/";
+
+        var builder = new UriBuilder(Uri.UriSchemeHttps, host)
+        {
+            Port = port ?? -1,
+            Path = directory + filename
+        };
+        var url = builder.Uri;
+        if (url.HostNameType != UriHostNameType.Dns)
+            throw new ArgumentException("The did:webvh host must be a fully qualified DNS name.", nameof(domain));
+
+        return url;
+    }
+
+    private static (string Host, int? Port) ValidateDomain(string domain)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(domain);
+
+        var separator = domain.IndexOf(EncodedPortSeparator, StringComparison.OrdinalIgnoreCase);
+        var encodedHost = separator < 0 ? domain : domain[..separator];
         int? port = null;
-        var colonIdx = decoded.IndexOf(':');
-        if (colonIdx >= 0)
+        if (separator >= 0)
         {
-            // Multiple colons would indicate IPv6 or malformed input; the spec
-            // only encodes a single port colon via %3A, so reject anything else.
-            if (decoded.IndexOf(':', colonIdx + 1) >= 0)
-                throw new ArgumentException(
-                    $"Invalid did:webvh domain — multiple colons: {did}");
-
-            host = decoded[..colonIdx];
-            var portStr = decoded[(colonIdx + 1)..];
-            if (!int.TryParse(portStr, System.Globalization.NumberStyles.None,
-                    System.Globalization.CultureInfo.InvariantCulture, out var p)
-                || p < 1 || p > 65535)
-                throw new ArgumentException(
-                    $"Invalid did:webvh domain — invalid port '{portStr}': {did}");
-            port = p;
-        }
-        else
-        {
-            host = decoded;
-        }
-
-        string canonicalHost;
-        try
-        {
-            // Apply IDNA mapping before the security classification. Unicode label separators
-            // and compatibility digits can otherwise disguise localhost or a private IP literal
-            // even though Uri/SocketsHttpHandler canonicalizes them before connecting.
-            canonicalHost = new IdnMapping().GetAscii(host);
-        }
-        catch (ArgumentException)
-        {
-            throw new ArgumentException(
-                $"Invalid did:webvh domain — invalid host '{host}': {did}");
-        }
-
-        if (string.IsNullOrEmpty(canonicalHost)
-            || Uri.CheckHostName(canonicalHost) == UriHostNameType.Unknown)
-            throw new ArgumentException(
-                $"Invalid did:webvh domain — invalid host '{host}': {did}");
-
-        if (WebVhNetworkPolicy.IsLocalhost(canonicalHost)
-            || IPAddress.TryParse(canonicalHost, out var address)
-                && !WebVhNetworkPolicy.IsPublicAddress(address))
-        {
-            throw new ArgumentException(
-                $"Invalid did:webvh domain — non-public host '{host}': {did}");
-        }
-
-        return (canonicalHost, port);
-    }
-
-    /// <summary>
-    /// Validate did:webvh path segments. Each segment must be non-empty, must not
-    /// percent-decode to <c>.</c> or <c>..</c>, and must not contain separators or
-    /// control characters. Returns the original (still-encoded) segments suitable
-    /// for use in a URL path. Throws <see cref="ArgumentException"/> on unsafe input.
-    /// </summary>
-    internal static IReadOnlyList<string> ValidatePathSegments(string? path, string did)
-    {
-        if (string.IsNullOrEmpty(path))
-            return Array.Empty<string>();
-
-        var segments = path.Split('/');
-        var result = new List<string>(segments.Length);
-
-        foreach (var segment in segments)
-        {
-            if (string.IsNullOrEmpty(segment))
-                throw new ArgumentException(
-                    $"Invalid did:webvh — empty path segment: {did}");
-
-            var decoded = Uri.UnescapeDataString(segment);
-            if (decoded is "." or "..")
-                throw new ArgumentException(
-                    $"Invalid did:webvh — traversal path segment '{decoded}': {did}");
-
-            foreach (var c in decoded)
+            var encodedPort = domain.AsSpan(separator + EncodedPortSeparator.Length);
+            if (encodedPort.Length is < 1 or > 5
+                || encodedPort.ContainsAnyExceptInRange('0', '9')
+                || !int.TryParse(encodedPort, NumberStyles.None, CultureInfo.InvariantCulture, out var parsedPort)
+                || parsedPort is < 1 or > 65535)
             {
-                if (IsUnsafePathSegmentChar(c))
-                    throw new ArgumentException(
-                        $"Invalid did:webvh — unsafe path segment character '{c}': {did}");
+                throw new ArgumentException("A did:webvh port must contain one to five digits and be between 1 and 65535.", nameof(domain));
             }
 
-            result.Add(segment);
+            port = parsedPort;
         }
 
-        return result;
+        if (!EncodedDnsName().IsMatch(encodedHost))
+            throw new ArgumentException("The did:webvh domain must contain at least two encoded DNS labels.", nameof(domain));
+
+        var decodedHost = Uri.UnescapeDataString(encodedHost);
+        if (decodedHost.Any(static c => char.IsControl(c) || char.IsWhiteSpace(c)
+            || char.IsAscii(c) && !char.IsAsciiLetterOrDigit(c) && c is not ('.' or '-')))
+        {
+            throw new ArgumentException("The did:webvh domain contains a disallowed character.", nameof(domain));
+        }
+
+        var host = DnsIdnMapping.GetAscii(decodedHost.Normalize());
+        var labels = host.Split('.');
+        if (host.Length > 253
+            || labels.Length < 2
+            || Array.Exists(labels, static label => label.Length is < 1 or > 63
+                || label[0] == '-'
+                || label[^1] == '-'
+                || label.Any(static c => !char.IsAsciiLetterOrDigit(c) && c != '-'))
+            || WebVhNetworkPolicy.IsLocalhost(host)
+            || IPAddress.TryParse(host, out _))
+        {
+            throw new ArgumentException("The did:webvh host must be a fully qualified DNS name.", nameof(domain));
+        }
+
+        return (host, port);
     }
 
-    private static Uri BuildHttpsUrl(string did, string filename)
+    private static string[] ValidatePathSegments(string? path)
     {
-        var (domain, path) = ExtractDomainAndPath(did);
-        var (host, port) = ValidateDomain(domain, did);
-        var segments = ValidatePathSegments(path, did);
+        if (path is null)
+            return [];
 
-        var builder = new UriBuilder("https", host) { Port = port ?? -1 };
-        builder.Path = segments.Count == 0
-            ? $"/.well-known/{filename}"
-            : "/" + string.Join("/", segments) + "/" + filename;
-        return builder.Uri;
-    }
+        var segments = path.Split('/');
+        for (var index = 0; index < segments.Length; index++)
+        {
+            var segment = segments[index];
+            if (!EncodedPathSegment().IsMatch(segment))
+                throw new ArgumentException("The did:webvh path must contain nonempty encoded segments.", nameof(path));
 
-    private static bool IsUnsafeAuthorityChar(char c)
-    {
-        // Forbid anything that could shift parser interpretation of authority.
-        // ':' is allowed here (port separator) and handled separately by the caller.
-        if (char.IsControl(c) || c == ' ') return true;
-        return c is '@' or '/' or '\\' or '?' or '#' or '[' or ']' or '<' or '>'
-            or '"' or '\'' or '%' or '{' or '}' or '|' or '^' or '`';
+            var decoded = Uri.UnescapeDataString(segment);
+            if (decoded is "." or ".."
+                || char.IsWhiteSpace(decoded[0])
+                || char.IsWhiteSpace(decoded[^1])
+                || decoded.Any(IsUnsafePathSegmentChar))
+            {
+                throw new ArgumentException("The did:webvh path contains a disallowed segment.", nameof(path));
+            }
+
+            segments[index] = Uri.EscapeDataString(decoded);
+        }
+
+        return segments;
     }
 
     private static bool IsUnsafePathSegmentChar(char c)
-    {
-        if (char.IsControl(c) || c == ' ') return true;
-        return c is '/' or '\\' or '?' or '#' or '<' or '>' or '"' or '\'' or '%';
-    }
+        => char.IsControl(c) || c is ' ' or '/' or '\\' or '?' or '#' or '<' or '>' or '"' or '\'' or '%';
 
-    private static (string Domain, string? Path) ExtractDomainAndPath(string did)
+    private static (string Scid, string Domain, string? Path) SplitIdentifier(string did)
     {
-        var msid = DidParser.ExtractMethodSpecificId(did)
-            ?? throw new ArgumentException($"Cannot parse did:webvh DID: {did}");
+        var methodSpecificId = DidParser.ExtractMethodSpecificId(did);
+        if (methodSpecificId is null || !did.StartsWith(MethodPrefix, StringComparison.Ordinal))
+            throw new ArgumentException("Expected a bare did:webvh identifier.", nameof(did));
 
-        // method-specific-id = SCID:domain[:path-segments...]
-        var parts = msid.Split(':');
+        var parts = methodSpecificId.Split(':');
         if (parts.Length < 2)
-            throw new ArgumentException($"Invalid did:webvh format — missing domain: {did}");
+            throw new ArgumentException("A did:webvh identifier requires a domain.", nameof(did));
 
-        // parts[0] = SCID, parts[1] = domain, parts[2..] = path segments
-        var domain = parts[1];
-        string? path = null;
-
-        if (parts.Length > 2)
-            path = string.Join("/", parts[2..]);
-
-        return (domain, path);
+        var path = parts.Length > 2 ? string.Join('/', parts, 2, parts.Length - 2) : null;
+        return (parts[0], parts[1], path);
     }
 }

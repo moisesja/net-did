@@ -180,6 +180,12 @@ public static class Report
                       "`witnessValidationFailed`; the suite specifies `invalidDid` / `invalidProof` / " +
                       "`invalidParameters`.");
         sb.AppendLine();
+        sb.AppendLine("URL-only vectors can have a placeholder or malformed SCID as well as a " +
+                      "malformed location. Their results establish error-code behavior. The " +
+                      "resolver tests also use valid SCIDs to isolate domain, port, and path rules. " +
+                      "A committed log can be rejected before it is read when its requested DID " +
+                      "fails identifier validation.");
+        sb.AppendLine();
         sb.AppendLine("| Scenario | Input | Expected | Actual | Rejected | Code |");
         sb.AppendLine("|---|---|---|---|---|---|");
 

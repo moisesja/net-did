@@ -13,10 +13,10 @@ public sealed record DidWebVhCreateOptions : DidCreateOptions
     /// <inheritdoc />
     public override string MethodName => "webvh";
 
-    /// <summary>The domain where the DID log will be hosted (e.g., "example.com").</summary>
+    /// <summary>The encoded fully qualified DNS name for the DID log, with an optional port such as <c>example.com%3A8443</c>.</summary>
     public required string Domain { get; init; }
 
-    /// <summary>Optional sub-path under the domain (e.g., "users/alice").</summary>
+    /// <summary>The optional slash-delimited deployment path. Percent-encode non-ASCII UTF-8 bytes in each segment.</summary>
     public string? Path { get; init; }
 
     /// <summary>The Ed25519 signer for the update key. Signs the genesis log entry (HSM-safe).</summary>

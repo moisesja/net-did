@@ -759,8 +759,20 @@ Every supplied controller proof on an entry is processed by DataProofsDotnet's D
 
 Fetched entry hashing and controller verification retain every JSON member under `parameters` and `state`, including nested extensions that the typed DID model does not surface. This prevents a post-sign extension injection from disappearing during model reconstruction. Witness proofs sign the `{"versionId": "..."}` input document per did:webvh v1.0 (issue #135); the `versionId` embeds the entry hash recomputed by chain validation, so a witness approval binds those same members transitively. A candidate carrying `previousProof` is verified together with its complete, same-version dependency closure; dangling, ambiguous, duplicate, or cyclic references fail closed. A failed closure cannot seed a positive memo entry for an individually valid child whose ancestor failed. Only a configured witness candidate contributes an approval, although an unconfigured proof may be cryptographically verified when that configured candidate explicitly depends on it. Semantically identical proof objects are deduplicated by their JCS-canonical JSON, so raw formatting/property order and parser provenance do not create duplicate approvals or artifacts, while a signature-bound extension remains part of proof identity. A syntactically valid proof outside the JCS data model is treated as an invalid proof rather than escaping resolution as a generic error. Update and Deactivate also preserve those members in prior fetched entries; deliberate public-model mutations fall back to modeled serialization instead of stale wire data. An update that preserves the document (`NewDocument == null`) likewise carries the previous state's signed nested members into the new signed entry rather than dropping them in a modeled rewrite. A supplied `NewDocument` is deep-copied once at the start of the update, so hashing, signing, the published log, and the returned document all reflect a single snapshot — a caller collection that changes contents between reads cannot publish bytes that differ from what was signed.
 
-A `did:webvh` identifier rejected by log URL validation returns `invalidDid` before any fetch.
-A missing log at a valid URL returns `notFound`.
+Before fetching the log, did:webvh resolution requires a 46-character bare base58btc SHA-256
+multihash as the SCID and a fully qualified DNS host. For ports, use `%3A` and one to five ASCII digits
+representing 1–65535. The resolver also accepts `%3a`. Encode international domain labels and
+deployment path segments as percent-encoded UTF-8 in the identifier. The HTTPS mapper uses .NET's
+`IdnMapping` with STD3 naming rules for the host and escapes path segments without rewriting the
+original DID used to verify the log. NetDid
+also rejects decoded controls, ASCII spaces, and delimiters such as `?`, `#`, or `%` in path segments.
+
+An invalid identifier returns `invalidDid` before any fetch. A missing log at a valid URL returns
+`notFound`. When creating a DID, set `Domain` to an encoded DNS name such as `example.com%3A8443`
+and use slash-delimited encoded segments for `Path`. Create emits uppercase `%3A` for the port
+separator. Create and Update validate the location before signing. An already published DID that
+fails the new rules requires a newly created conforming DID because the log and SCID bind the
+original location. Richer resolution error details are tracked in #123.
 
 Resolution enforces did:webvh's per-entry SCID identity: the SCID segment of every validated entry's `state.id` must match the DID's SCID (only host/path may differ under portability). A signed log whose genesis or an intermediate entry claims a foreign SCID, or omits `state.id`, is rejected as `invalidDidLog`; historical resolution validates only the prefix through the selected version.
 
