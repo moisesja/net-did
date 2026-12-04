@@ -1335,11 +1335,14 @@ through that entry. The cache distinguishes each ordinal and the unversioned loo
    [did:webvh v1.0 witness verification](https://identity.foundation/didwebvh/v1.0/#verifying-witness-proofs-during-resolution)
 
    Current historical metadata comes from the latest prefix whose controller and witness
-   obligations are verified. It can require a witness file fetch even when the requested version
-   has no witnesses. If an optional file is unavailable or a parsed tail fails validation, use
-   the last verified metadata. Caller cancellation propagates. A verified later deactivation
-   marks historical metadata and retains the selected document. Included log artifacts still end
-   at the selected entry. Signed log parameters keep their original representation.
+   obligations are verified. Every prefix check uses the same evidence range, up through the
+   last controller-validated published entry on the same DID. If the complete tail is not
+   witnessed, a binary search finds the latest verified prefix using the same proof verdicts
+   and verification budget. An unavailable optional witness file limits metadata to the
+   prefix before the first later witness-governed entry. Caller cancellation propagates.
+   A verified later deactivation marks historical metadata and retains the selected document.
+   Included log artifacts end at the selected entry. Signed log parameters keep their
+   original representation.
    [did:webvh v1.0 Read (Resolve)](https://identity.foundation/didwebvh/v1.0/#read-resolve)
 
    Only genesis may set `portable: true`. Resolve, Update, and Deactivate validate this rule and
