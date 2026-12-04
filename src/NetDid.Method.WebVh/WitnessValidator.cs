@@ -89,8 +89,8 @@ internal sealed class WitnessValidator
 
     /// <summary>
     /// Creates the proof index and crypto ledger for one resolution. The caller keeps this
-    /// session across every validation pass performed by that resolution (historical prefix and
-    /// deactivation tail), so the advertised budget cannot silently reset between passes.
+    /// session across every validation pass performed by that resolution, so the advertised
+    /// budget cannot silently reset between selected-prefix, cumulative, and metadata checks.
     /// </summary>
     internal VerificationSession CreateSession(
         WitnessFile witnessFile,
@@ -98,8 +98,9 @@ internal sealed class WitnessValidator
         => new(witnessFile, _maxProofVerifications, ct);
 
     /// <summary>
-    /// Validates one chain range using a caller-owned resolution session. Coverage state is local
-    /// to this range, while proof verdicts and the remaining cryptographic budget are shared.
+    /// Validates policy obligations up to the requested index. The caller may supply a higher
+    /// index for proof candidates, limited to controller-validated entries of the same chain.
+    /// Proof verdicts and the remaining cryptographic budget are shared across passes.
     /// </summary>
     internal async Task<bool> ValidateAllWitnessesAsync(
         VerificationSession session,
@@ -107,7 +108,8 @@ internal sealed class WitnessValidator
         int upToIndex,
         IReadOnlyList<LogEntryParameters> perEntryParams,
         CancellationToken ct = default,
-        int fromIndex = 0)
+        int fromIndex = 0,
+        int? proofsThroughIndex = null)
     {
         ArgumentNullException.ThrowIfNull(session);
 
@@ -165,7 +167,7 @@ internal sealed class WitnessValidator
         // Index relevant candidates once in descending version order. A signer's cursor only
         // advances, so every proof is inspected at most once regardless of entry count. The O(1)
         // signerStates lookup replaces the old proof x configured-witness FirstOrDefault scan.
-        for (int j = upToIndex; j >= fromIndex; j--)
+        for (int j = proofsThroughIndex ?? upToIndex; j >= fromIndex; j--)
         {
             ct.ThrowIfCancellationRequested();
             var entry = entries[j];

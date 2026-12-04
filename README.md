@@ -736,9 +736,10 @@ and excluded by DID Core 1.0 §7.3. Creation also returns both properties for ge
 
 Resolution and full-document dereferencing return `watchers` and `witness` from the last valid
 log entry, including on historical reads. The document, version identifiers and timestamps, and
-`ttl` and `portable` settings still describe the requested version. If a later parsed entry fails
-controller or witness validation, the historical result uses the last verified prefix. A verified
-later deactivation is reflected in historical metadata. The four method-specific fields default to
+`ttl` and `portable` settings still describe the requested version. A historical version can use cumulative witness
+proofs filed on a later published entry on the same controller-validated chain. If a later parsed
+entry fails controller or witness validation, current metadata uses the last verified prefix. A
+verified later deactivation is reflected in historical metadata. The four method-specific fields default to
 `[]`, `{}`, `"3600"`, and `false`, respectively. An active witness policy contains a decimal-string
 `threshold` and a `witnesses` array of objects with an `id`. Create returns the authored genesis
 identity and timestamps because witness proofs can be published separately.
@@ -746,11 +747,17 @@ identity and timestamps because witness proofs can be published separately.
 
 Log TTL accepts integers from 0 through 2,147,483,647 seconds. Omitting TTL inherits it from the
 previous version or defaults to 3,600 at genesis. Legacy explicit `null` is rejected. The decimal
-string in resolution metadata conveys the controller's cache guidance. The portability flag
+string conveys the signed cache guidance at the selected version. Current metadata can change
+between historical reads, and NetDid's cache configuration controls when it refreshes. The portability flag
 describes the signed log policy. Relocation remains unsupported.
 [RFC 2181 §8](https://www.rfc-editor.org/rfc/rfc2181#section-8)
 
-Resolution fetches the `did.jsonl` log over HTTPS, validates the hash chain and Data Integrity Proofs, and returns the latest DID Document. The resolved view materializes did:webvh's implicit `#files` (`relativeRef`) and `#whois` (`LinkedVerifiablePresentation`) services when absent; controller-defined relative or absolute service ids take precedence. For a root DID their default endpoints are `https://example.com/` and `https://example.com/whois.vp`; deployment-path DIDs place them beside `did.jsonl`, without a `.well-known` segment.
+Resolution fetches the `did.jsonl` log over HTTPS, validates the hash chain and Data Integrity Proofs, and returns the latest DID Document.
+A historical read can also fetch `did-witness.json` from the same location when later entries
+require witness proofs. If only the later metadata requires those proofs and the file is
+unavailable, the resolver returns the last verified metadata. One witness fetch and verification
+budget serve both historical selection and later metadata. [did:webvh v1.0 witness verification](https://identity.foundation/didwebvh/v1.0/#verifying-witness-proofs-during-resolution)
+The resolved view materializes did:webvh's implicit `#files` (`relativeRef`) and `#whois` (`LinkedVerifiablePresentation`) services when absent; controller-defined relative or absolute service ids take precedence. For a root DID their default endpoints are `https://example.com/` and `https://example.com/whois.vp`; deployment-path DIDs place them beside `did.jsonl`, without a `.well-known` segment.
 
 `DefaultDidUrlDereferencer` uses those services for bare paths. It returns the constructed external URL as `text/uri-list` for the caller to retrieve; Core does not fetch or validate external resource bytes:
 
@@ -799,7 +806,7 @@ range. A malformed, empty, repeated, or combined ordinal selector returns `inval
 A valid ordinal beyond the log returns `notFound`. Use the ordinal on its own, without
 `versionId` or `versionTime`. [did:webvh v1.0 resolution](https://identity.foundation/didwebvh/v1.0/#read-resolve)
 
-Resolution enforces did:webvh's per-entry SCID identity: the SCID segment of every validated entry's `state.id` must match the DID's SCID (only host/path may differ under portability). A signed log whose genesis or an intermediate entry claims a foreign SCID, or omits `state.id`, is rejected as `invalidDidLog`; historical resolution requires the selected prefix to validate independently of later entries.
+Resolution enforces did:webvh's per-entry SCID identity: the SCID segment of every validated entry's `state.id` must match the DID's SCID (only host/path may differ under portability). A signed log whose genesis or an intermediate entry claims a foreign SCID, or omits `state.id`, is rejected as `invalidDidLog`; historical resolution requires the selected prefix to pass controller validation independently. Witness proofs on later controller-validated entries can approve it.
 
 Verification work per entry is bounded by a controller-proof limit (default 8). Witness validation builds one resolution-local index and crypto ledger, validates each repeated effective policy object once, uses indexed signer membership and monotonic coverage cursors, and materializes only the selected `previousProof` closure rather than rescanning its entire version bucket. Cancellation is observed between the bounded JSON/JCS operations and throughout library-owned collection loops. The witness-verification limit (default 1024) is shared across the selected-prefix and metadata-tail passes of one resolution; `previousProof` dependencies are charged for every actual pipeline verification. Direct consumers configure both limits with `new DidWebVhMethod(client, logger: null, maxControllerProofsPerEntry: 16, maxWitnessProofVerifications: 2048)`; DI consumers use `builder.AddDidWebVh(httpClientOptions: null, maxControllerProofsPerEntry: 16, maxWitnessProofVerifications: 2048)`. Existing constructor and registration signatures remain source- and binary-compatible and retain the default witness budget. Raising either limit increases attacker-controlled canonicalization or signature work. With `DidResolutionOptions.IncludeLog`, latest resolution exposes the fully validated log, while historical resolution exposes only the validated prefix through the selected version.
 
