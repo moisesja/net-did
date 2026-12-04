@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using NetDid.Core.Model;
 
 namespace NetDid.Tools.WebVhVectors;
 
@@ -9,6 +10,7 @@ public sealed record HappyPathResult
     public required string Impl { get; init; }
     public required string Target { get; init; }
     public required string Did { get; init; }
+    public int? VersionNumber { get; init; }
     /// <summary>Null when we resolved successfully.</summary>
     public string? Error { get; init; }
     public required IReadOnlyList<string> Diagnostics { get; init; }
@@ -79,14 +81,39 @@ public static class Checks
                 {
                     var vectorDir = Path.Combine(scenario.Directory, impl);
                     var logPath = Path.Combine(vectorDir, "did.jsonl");
-                    var did = Replay.ReadDidFromLog(logPath, versionNumber);
+                    var (did, versionId) = Replay.ReadLogTarget(logPath, versionNumber);
+                    if (versionNumber is { } ordinal && (string.IsNullOrEmpty(did) || string.IsNullOrEmpty(versionId)))
+                    {
+                        throw new InvalidDataException(
+                            $"{scenario.Name}/{impl}/{file}: log entry {ordinal} must have a DID and versionId.");
+                    }
                     if (did is null) continue;
 
-                    var versionId = versionNumber is { } n
-                        ? Replay.VersionIdForNumber(logPath, n)
-                        : null;
+                    var outcome = await Replay.ResolveAsync(vectorDir, did,
+                        new DidResolutionOptions { VersionNumber = versionNumber }).ConfigureAwait(false);
 
-                    var outcome = await Replay.ResolveAsync(vectorDir, did, versionId).ConfigureAwait(false);
+                    if (versionNumber is not null)
+                    {
+                        var byVersionId = await Replay.ResolveAsync(vectorDir, did,
+                            new DidResolutionOptions { VersionId = versionId }).ConfigureAwait(false);
+                        if (outcome.Error != byVersionId.Error
+                            || outcome.LogFetchAttempted != byVersionId.LogFetchAttempted
+                            || outcome.LogJsonl != byVersionId.LogJsonl
+                            || !JsonNode.DeepEquals(outcome.Envelope, byVersionId.Envelope))
+                        {
+                            throw new InvalidDataException(
+                                $"{scenario.Name}/{impl}/{file}: versionNumber {versionNumber} and versionId {versionId} " +
+                                $"disagree (ordinal error: {outcome.Error ?? "none"}, versionId error: {byVersionId.Error ?? "none"}).");
+                        }
+
+                        if (outcome.Error is null && (outcome.LogJsonl is null
+                            || outcome.Envelope?["didDocumentMetadata"]?["versionId"]?.GetValue<string>() != versionId))
+                        {
+                            throw new InvalidDataException(
+                                $"{scenario.Name}/{impl}/{file}: both selectors must return versionId {versionId} " +
+                                "and its raw log prefix.");
+                        }
+                    }
 
                     if (outcome.Error is not null)
                     {
@@ -96,6 +123,7 @@ public static class Checks
                             Impl = impl,
                             Target = file,
                             Did = did,
+                            VersionNumber = versionNumber,
                             Error = outcome.Error,
                             Diagnostics = outcome.Diagnostics,
                         });
@@ -111,6 +139,7 @@ public static class Checks
                         Impl = impl,
                         Target = file,
                         Did = did,
+                        VersionNumber = versionNumber,
                         Diagnostics = outcome.Diagnostics,
                         Divergences = JsonDiff.Compare(
                             scenario.Name, $"{impl}/{file}", ours, impl, expectedByImpl),
@@ -149,7 +178,7 @@ public static class Checks
                 var vectorDir = Path.Combine(scenario.Directory, "ts");
                 foreach (var step in urlSteps)
                 {
-                    var outcome = await Replay.ResolveAsync(vectorDir, step.Did!, null).ConfigureAwait(false);
+                    var outcome = await Replay.ResolveAsync(vectorDir, step.Did!).ConfigureAwait(false);
                     results.Add(new NegativeResult
                     {
                         Scenario = scenario.Name,
@@ -168,10 +197,10 @@ public static class Checks
             if (!File.Exists(logPath) || new FileInfo(logPath).Length <= 2)
                 continue;
 
-            var did = Replay.ReadDidFromLog(logPath);
+            var (did, _) = Replay.ReadLogTarget(logPath);
             if (did is null) continue;
 
-            var result = await Replay.ResolveAsync(Path.Combine(scenario.Directory, "ts"), did, null)
+            var result = await Replay.ResolveAsync(Path.Combine(scenario.Directory, "ts"), did)
                 .ConfigureAwait(false);
 
             results.Add(new NegativeResult

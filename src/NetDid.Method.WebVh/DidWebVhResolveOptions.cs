@@ -4,6 +4,6 @@ namespace NetDid.Method.WebVh;
 
 /// <summary>
 /// Resolution options for did:webvh.
-/// VersionId and VersionTime are inherited from the base DidResolutionOptions.
+/// VersionId, VersionTime, and VersionNumber are inherited from DidResolutionOptions.
 /// </summary>
 public sealed record DidWebVhResolveOptions : DidResolutionOptions;

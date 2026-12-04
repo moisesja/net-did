@@ -208,7 +208,9 @@ public enum DidMethodCapabilities
     ServiceEndpoints = 16,
     /// The method maintains an append-only history of versions. When set, callers may
     /// opt into receiving the parsed history via DidResolutionOptions.IncludeLog.
-    History = 32
+    History = 32,
+    /// The method resolves positive log ordinals supplied in DidResolutionOptions.VersionNumber.
+    VersionNumber = 64
 }
 
 /// Standalone resolver interface for consumers who only need to resolve, not create.
@@ -216,8 +218,18 @@ public interface IDidResolver
 {
     Task<DidResolutionResult> ResolveAsync(string did, DidResolutionOptions? options = null, CancellationToken ct = default);
     bool CanResolve(string did);
+
+    /// Whether this resolver honors an ordinal for the given DID.
+    bool SupportsVersionNumber(string did) => false;
 }
 ```
+
+Registered methods advertise ordinal support with `DidMethodCapabilities.VersionNumber`.
+A standalone resolver that implements ordinal selection overrides
+`IDidResolver.SupportsVersionNumber(did)` for supported DIDs. A decorator that forwards
+resolution to an ordinal-capable resolver also forwards this capability and the original
+resolution options. The interface defaults to false. A DID URL ordinal request through a
+decorator that leaves the default in place returns `invalidOptions`.
 
 ### 3.3 Result Types
 
@@ -344,6 +356,10 @@ public record DidResolutionOptions
     /// Methods that do not support versioned resolution ignore these.
     public string? VersionId { get; init; }
     public string? VersionTime { get; init; }
+
+    /// A positive log-entry ordinal for methods that support ordinal selection.
+    /// Supply it without VersionId or VersionTime.
+    public int? VersionNumber { get; init; }
 
     /// When true, methods advertising DidMethodCapabilities.History populate
     /// DidResolutionResult.Artifacts with the parsed log (e.g. did:webvh exposes
@@ -475,6 +491,8 @@ public abstract class DidMethodBase : IDidMethod, IDidResolver
         var method = DidParser.ExtractMethod(did);
         if (method != MethodName)
             return DidResolutionResult.MethodNotSupported(did);
+        if (options?.VersionNumber is not null && !Capabilities.HasFlag(DidMethodCapabilities.VersionNumber))
+            return DidResolutionResult.InvalidOptions(did);
         return await ResolveCoreAsync(did, options, ct);
     }
 
@@ -493,6 +511,9 @@ public abstract class DidMethodBase : IDidMethod, IDidResolver
     }
 
     public bool CanResolve(string did) => DidParser.ExtractMethod(did) == MethodName;
+
+    public bool SupportsVersionNumber(string did) =>
+        CanResolve(did) && Capabilities.HasFlag(DidMethodCapabilities.VersionNumber);
 
     protected abstract Task<DidCreateResult> CreateCoreAsync(DidCreateOptions options, CancellationToken ct);
     protected abstract Task<DidResolutionResult> ResolveCoreAsync(string did, DidResolutionOptions? options, CancellationToken ct);
@@ -1259,6 +1280,21 @@ well-known placeholder string (`{SCID}`) that stands in for the real SCID during
 
 ### 7.6 Resolve
 
+For historical did:webvh resolution, `DidResolutionOptions.VersionNumber` selects the
+one-based log entry whose signed `versionId` has the matching numeric prefix. Chain
+validation authenticates that identity through the selected entry.
+[did:webvh v1.0 resolution](https://identity.foundation/didwebvh/v1.0/#read-resolve)
+
+The ordinal accepts positive ASCII decimal integers through 2,147,483,647. Leading zeros
+are permitted in the query. A valid ordinal beyond the log returns `notFound`. NetDid returns
+`invalidOptions` for combined direct did:webvh selectors and for malformed or unsupported
+ordinals. A single empty legacy selector follows the method's existing validation. The
+DID URL query rules in §10.4 apply before resolution.
+
+The cache distinguishes an omitted option from an empty string and encodes arbitrary
+string values without collisions at field boundaries. The resolved representation, ordinal,
+other version selectors, and log inclusion are part of the cache key.
+
 1. Validate the bare DID using the [did:webvh v1.0 identifier rules](https://identity.foundation/didwebvh/v1.0/#method-specific-identifier) and transform it to HTTPS (issue #139). The SCID must be a 46-character bare base58btc SHA-256 multihash with a 32-byte digest. Validate the raw DNS name and optional `%3A` or `%3a` port separator followed by 1–5 ASCII digits. After one percent-decoding pass, normalize the DNS host through .NET `IdnMapping` with STD3 naming rules, enforce DNS label and name length limits, and reject IP literals, localhost, and non-DNS URL authorities. The runtime’s IDNA compatibility mappings can differ from strict IDNA2008 character handling. Require the decimal port to be 1–65535. Validate and percent-decode each deployment path segment once, reject empty segments, dots, separators, and leading or trailing whitespace, then percent-encode the validated segment for the URL. NetDid also rejects decoded controls, ASCII spaces, and reserved delimiters such as `?`, `#`, and `%` in paths. The same mapper validates log, witness, and implicit resource URLs. Update applies this validation before signing when producing the parallel did:web document. Leave the requested DID text intact for log verification. If initial mapping rejects the identifier, return `invalidDid` before any fetch. Log the original encoded DID capped at 256 characters and a library-owned reason. Richer resolution error metadata is tracked in #123.
 2. Resolve the host and fetch `did.jsonl` via HTTP. The default transport vets every resolved address and pins the connection to a vetted public address so DNS rebinding cannot create a second, unchecked resolution. It rejects the entire answer set if any address is non-public, does not use a forward proxy, and does not follow redirects. A custom `IWebVhHttpClient` is responsible for enforcing an equivalent egress policy. Return `notFound` when the log is missing.
 3. Parse each JSON Lines entry sequentially.
@@ -1366,9 +1402,9 @@ well-known placeholder string (`{SCID}`) that stands in for the real SCID during
 10. When `DidResolutionOptions.IncludeLog == true`, also surface the validated resolution scope as
    `Artifacts["did.jsonl"]` (UTF-8 JSONL) and `Artifacts["log.entries"]`
    (`IReadOnlyList<LogEntry>`). Latest resolution returns the complete fetched log after complete
-   validation. A successfully selected historical `versionId`/`versionTime` resolution returns only
-   the exact raw and parsed prefix through the selected entry. Later entries MUST NOT be exposed
-   in those artifacts.
+   validation. A historical resolution selected by `versionId`, `versionTime`, or
+   `versionNumber` returns only the exact raw and parsed prefix through the selected entry.
+   Later entries MUST NOT be exposed in those artifacts.
 
 #### Witness weight compatibility and migration
 
@@ -1432,7 +1468,7 @@ public sealed record DidWebVhUpdateOptions : DidUpdateOptions
     public DidWebVhParameterUpdates? ParameterUpdates { get; init; }
 }
 
-/// VersionId and VersionTime are inherited from the base DidResolutionOptions.
+/// VersionId, VersionTime, and VersionNumber are inherited from DidResolutionOptions.
 /// Add webvh-specific resolution options here if needed in the future.
 public sealed record DidWebVhResolveOptions : DidResolutionOptions;
 
@@ -2260,31 +2296,60 @@ The service endpoint model enforces W3C DID Core §5.4 itself: `ServiceEndpointV
 ```csharp
 public sealed class CompositeDidResolver : IDidResolver
 {
-    private readonly IReadOnlyDictionary<string, IDidResolver> _resolvers;
+    private readonly IReadOnlyDictionary<string, IDidMethod> _methods;
+    private readonly ILogger<CompositeDidResolver> _logger;
 
-    public CompositeDidResolver(IEnumerable<IDidMethod> methods)
+    public CompositeDidResolver(IEnumerable<IDidMethod> methods, ILogger<CompositeDidResolver>? logger = null)
     {
-        _resolvers = methods.ToDictionary(m => m.MethodName, m => (IDidResolver)m);
+        _methods = methods.ToDictionary(m => m.MethodName);
+        _logger = logger ?? NullLogger<CompositeDidResolver>.Instance;
+        _logger.LogDebug("Initialized with methods: {Methods}", string.Join(", ", _methods.Keys));
     }
 
     public bool CanResolve(string did)
     {
         var method = DidParser.ExtractMethod(did);
-        return method is not null && _resolvers.ContainsKey(method);
+        return method is not null && _methods.ContainsKey(method);
+    }
+
+    public bool SupportsVersionNumber(string did)
+    {
+        var method = DidParser.ExtractMethod(did);
+        return method is not null && _methods.TryGetValue(method, out var didMethod)
+            && didMethod.Capabilities.HasFlag(DidMethodCapabilities.VersionNumber);
     }
 
     public async Task<DidResolutionResult> ResolveAsync(string did, DidResolutionOptions? options = null, CancellationToken ct = default)
     {
-        var method = DidParser.ExtractMethod(did);
-        if (method is null || !_resolvers.TryGetValue(method, out var resolver))
-            return DidResolutionResult.MethodNotSupported(did);
+        if (!DidParser.IsValid(did))
+        {
+            _logger.LogWarning("Invalid DID syntax: {Did}", did);
+            return DidResolutionResult.InvalidDid(did);
+        }
 
-        return await resolver.ResolveAsync(did, options, ct);
+        var method = DidParser.ExtractMethod(did);
+        if (method is null || !_methods.TryGetValue(method, out var didMethod))
+        {
+            _logger.LogWarning("Method not supported for DID: {Did}", did);
+            return DidResolutionResult.MethodNotSupported(did);
+        }
+
+        if (options?.VersionNumber is not null && !didMethod.Capabilities.HasFlag(DidMethodCapabilities.VersionNumber))
+            return DidResolutionResult.InvalidOptions(did);
+
+        _logger.LogDebug("Routing resolution to {Method} for {Did}", method, did);
+        return await didMethod.ResolveAsync(did, options, ct);
     }
 }
 ```
 
 ### 10.2 Caching Resolver
+
+The cache checks DID syntax and the inner resolver's ordinal capability before looking up a
+typed ordinal request. It forwards the capability for DID URL dereferencing. Its key is the
+pair of the DID and a deterministic discriminator that length-frames the media type and
+version selectors, distinguishes omitted and empty values, and includes the log flag.
+Only results containing a DID document are cached.
 
 ```csharp
 public sealed class CachingDidResolver : IDidResolver
@@ -2292,24 +2357,42 @@ public sealed class CachingDidResolver : IDidResolver
     private readonly IDidResolver _inner;
     private readonly IMemoryCache _cache;
     private readonly TimeSpan _ttl;
+    private readonly ILogger<CachingDidResolver> _logger;
 
-    public CachingDidResolver(IDidResolver inner, IMemoryCache cache, TimeSpan? ttl = null)
+    public CachingDidResolver(IDidResolver inner, IMemoryCache cache, TimeSpan? ttl = null, ILogger<CachingDidResolver>? logger = null)
     {
         _inner = inner;
         _cache = cache;
         _ttl = ttl ?? TimeSpan.FromMinutes(15);
+        _logger = logger ?? NullLogger<CachingDidResolver>.Instance;
     }
+
+    public bool CanResolve(string did) => _inner.CanResolve(did);
+    public bool SupportsVersionNumber(string did) => _inner.SupportsVersionNumber(did);
 
     public async Task<DidResolutionResult> ResolveAsync(string did, DidResolutionOptions? options = null, CancellationToken ct = default)
     {
-        // Cache key incorporates both the DID and resolution options to avoid
-        // returning stale results when the same DID is resolved with different
-        // parameters (e.g., versionId or versionTime for did:webvh).
+        if (options?.VersionNumber is not null)
+        {
+            if (!DidParser.IsValid(did))
+                return DidResolutionResult.InvalidDid(did);
+            if (!SupportsVersionNumber(did))
+            {
+                return CanResolve(did)
+                    ? DidResolutionResult.InvalidOptions(did)
+                    : DidResolutionResult.MethodNotSupported(did);
+            }
+        }
+
         var cacheKey = ComputeCacheKey(did, options);
 
         if (_cache.TryGetValue(cacheKey, out DidResolutionResult? cached))
+        {
+            _logger.LogDebug("Cache hit for {Did}", did);
             return cached!;
+        }
 
+        _logger.LogDebug("Cache miss for {Did}, resolving", did);
         var result = await _inner.ResolveAsync(did, options, ct);
         if (result.DidDocument is not null)
             _cache.Set(cacheKey, result, _ttl);
@@ -2317,12 +2400,8 @@ public sealed class CachingDidResolver : IDidResolver
         return result;
     }
 
-    private static string ComputeCacheKey(string did, DidResolutionOptions? options)
-    {
-        if (options is null) return did;
-        // Deterministic key combining DID + option values that affect resolution output.
-        return $"{did}|{options.GetCacheDiscriminator()}";
-    }
+    private static (string Did, string? Options) ComputeCacheKey(string did, DidResolutionOptions? options) =>
+        (did, options?.GetCacheDiscriminator());
 }
 ```
 
@@ -2443,8 +2522,8 @@ the W3C §7.2 dereferencing algorithm for fragment and service endpoint selectio
 alone (issue #145). A DID URL with a path and a fragment selects the resource
 `<did>/path#fragment`, never `#fragment` alone, and the `service` parameter selects by fragment
 (`?service=agent/v1` selects `#agent/v1`); it is never resolved as a path. It also covers
-conventional `#files` / `#whois` path dispatch and
-`versionId`/`versionTime` query parameters. A conventional path result is a `text/uri-list` redirect for the caller to retrieve;
+conventional `#files` and `#whois` path dispatch. A conventional path result is a
+`text/uri-list` redirect for the caller to retrieve.
 Core does not fetch or validate the external resource bytes. `/whois` selects `#whois` and uses its
 endpoint directly; every other bare path selects `#files` and appends beneath its endpoint. A
 missing conventional service remains `notFound`, and a non-HTTP(S), non-URI, or structured endpoint
@@ -2454,101 +2533,31 @@ forced to remain a relative reference, `relativeRef` query injection is ignored,
 retain the selected endpoint's authority and resolution base, and URI-list output is canonicalized
 to prevent a path from introducing a second redirect URI. URI-set endpoints produce one safe URL
 per URI entry. Only the exact path `/whois` selects `#whois` (queries do not change the path);
-`/whois/` is an ordinary `#files` path:
+`/whois/` is an ordinary `#files` path.
+
+The dereferencer checks decoded names before calling the resolver. Each recognized query
+parameter is single-valued. Repeating `versionId`, `versionTime`, `versionNumber`, `service`,
+`serviceType`, or `relativeRef` returns `invalidOptions`, including a repeat with a
+percent-encoded name. Unknown parameters are ignored, including repeats. Use at most one
+version selector. A version selector can accompany a service or reference parameter.
+`versionNumber` is forwarded only when the resolver advertises support for the base DID.
+The W3C candidate draft describes duplicate scalar parameters as ambiguous and leaves
+their handling to implementations. NetDid deliberately reports `invalidOptions`.
+[W3C DID Resolution §3.2.2](https://www.w3.org/TR/2026/CRD-did-resolution-1.0-20261130/#duplicate-parameter-handling)
 
 ```csharp
-public sealed class DefaultDidUrlDereferencer : IDidUrlDereferencer
-{
-    private readonly IDidResolver _resolver;
+var dereferencer = new DefaultDidUrlDereferencer(resolver);
+var options = new DidUrlDereferencingOptions { Accept = "text/uri-list" };
 
-    public DefaultDidUrlDereferencer(IDidResolver resolver) => _resolver = resolver;
-
-    public async Task<DidUrlDereferencingResult> DereferenceAsync(
-        string didUrl, DidUrlDereferencingOptions? options = null, CancellationToken ct = default)
-    {
-        var parsed = DidParser.ParseDidUrl(didUrl);
-        if (parsed is null)
-            return DidUrlDereferencingResult.Error("invalidDidUrl");
-
-        var accept = options?.Accept ?? DidContentTypes.JsonLd;
-        var queryParams = ParseQueryString(parsed.Query);
-
-        // Step 1: Resolve the base DID, passing through versionId/versionTime if present
-        var resolutionOptions = new DidResolutionOptions
-        {
-            Accept = accept,
-            VersionId = queryParams.GetValueOrDefault("versionId"),
-            VersionTime = queryParams.GetValueOrDefault("versionTime")
-        };
-        var resolution = await _resolver.ResolveAsync(parsed.Did, resolutionOptions, ct);
-        if (resolution.DidDocument is null)
-            return DidUrlDereferencingResult.Error(resolution.ResolutionMetadata.Error ?? "notFound");
-
-        // Step 2: Service endpoint selection + URL construction (§7.2 service query)
-        if (queryParams.TryGetValue("service", out var serviceId))
-        {
-            var service = FindServiceById(resolution.DidDocument, serviceId);
-            if (service is null)
-                return DidUrlDereferencingResult.Error("notFound");
-
-            // Construct the dereferenced URL from the service endpoint, applying
-            // the DID URL path and/or relativeRef query parameter per §7.2.
-            var serviceUrl = ConstructServiceUrl(
-                service.ServiceEndpoint,
-                parsed.Path,
-                queryParams.GetValueOrDefault("relativeRef"),
-                parsed.Fragment);
-
-            return DidUrlDereferencingResult.ServiceEndpointRedirect(serviceUrl);
-        }
-
-        // Step 3: Conventional path → #whois endpoint or path beneath #files
-        if (parsed.Path is not null && parsed.Did.Method == "webvh")
-        {
-            var service = FindServiceById(
-                resolution.DidDocument, parsed.Path == "/whois" ? "whois" : "files");
-            if (service is null)
-                return DidUrlDereferencingResult.Error("notFound");
-
-            // Require an absolute HTTP(S) URI. /whois uses its endpoint directly;
-            // other paths are forced to a relative reference before RFC 3986 resolution,
-            // preserving the selected authority and did:webvh deployment resource base.
-            return BuildConventionalPathResult(service, parsed);
-        }
-
-        // Step 4: Fragment-only → select resource from DID Document
-        if (parsed.Fragment is not null)
-        {
-            var resource = FindByFragment(resolution.DidDocument, parsed.Fragment);
-            if (resource is null)
-                return DidUrlDereferencingResult.Error("notFound");
-            return DidUrlDereferencingResult.Success(resource, accept);
-        }
-
-        // No path, fragment, or service query: return the full DID Document
-        return DidUrlDereferencingResult.Success(
-            resolution.DidDocument, accept,
-            resolution.DocumentMetadata);
-    }
-
-    /// Parse "service=hub&relativeRef=%2Fprofile" → { "service": "hub", "relativeRef": "/profile" }
-    private static Dictionary<string, string> ParseQueryString(string? query);
-
-    /// Find a service by matching the service query value against the fragment portion
-    /// of each service's id. Per W3C DID Core §7.2, "?service=pds-1" matches a service
-    /// with id "#pds-1" or "did:example:123#pds-1". The match is against the id, NOT
-    /// the service type.
-    private static Service? FindServiceById(DidDocument doc, string serviceId);
-
-    /// Find a verification method or service within the DID Document by fragment.
-    private static object? FindByFragment(DidDocument doc, string fragment);
-
-    /// Construct the final URL from service endpoint + path + relativeRef + fragment.
-    /// Per §7.2: serviceEndpoint + path + relativeRef, with fragment appended.
-    private static string ConstructServiceUrl(
-        string serviceEndpoint, string? path, string? relativeRef, string? fragment);
-}
+var selectedService = await dereferencer.DereferenceAsync(
+    $"{did}?versionNumber=2&service=files", options);
+var duplicateService = await dereferencer.DereferenceAsync(
+    $"{did}?service=files&%73ervice=agent", options);
+// duplicateService.DereferencingMetadata.Error is "invalidOptions".
 ```
+
+For the first request, the base DID must support ordinal resolution and have a `#files`
+service at version 2.
 
 The relationship-list lookup formerly held privately inside the dereferencer is now exposed as a public extension method on `DidDocument`:
 

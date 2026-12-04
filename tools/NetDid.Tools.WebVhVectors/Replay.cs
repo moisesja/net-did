@@ -74,6 +74,8 @@ public sealed record ReplayOutcome
     public required IReadOnlyList<string> Diagnostics { get; init; }
     /// <summary>Our result rendered in the suite's three-key envelope, for diffing. Null on error.</summary>
     public JsonObject? Envelope { get; init; }
+    /// <summary>The validated log bytes rendered as JSON Lines, when returned by the resolver.</summary>
+    public string? LogJsonl { get; init; }
 }
 
 public static class Replay
@@ -86,9 +88,10 @@ public static class Replay
     /// Resolves a committed <c>did.jsonl</c>, optionally at a historical version.
     /// </summary>
     /// <param name="vectorDir">Directory holding <c>did.jsonl</c> (and any <c>did-witness.json</c>).</param>
-    /// <param name="did">The DID to resolve, taken from the log's own genesis <c>state.id</c>.</param>
-    /// <param name="versionId">Historical target, or null for the latest version.</param>
-    public static async Task<ReplayOutcome> ResolveAsync(string vectorDir, string did, string? versionId)
+    /// <param name="did">The DID to resolve, taken from the target entry's <c>state.id</c>.</param>
+    /// <param name="options">Historical selector, or null for the latest entry.</param>
+    public static async Task<ReplayOutcome> ResolveAsync(
+        string vectorDir, string did, DidResolutionOptions? options = null)
     {
         var logger = new CapturingLogger();
         var client = new FileWebVhHttpClient(vectorDir);
@@ -97,11 +100,8 @@ public static class Replay
         DidResolutionResult result;
         try
         {
-            result = await method.ResolveAsync(did, new DidResolutionOptions
-            {
-                VersionId = versionId,
-                IncludeLog = true,
-            }).ConfigureAwait(false);
+            var resolutionOptions = (options ?? new DidResolutionOptions()) with { IncludeLog = true };
+            result = await method.ResolveAsync(did, resolutionOptions).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -133,6 +133,7 @@ public static class Replay
             LogFetchAttempted = client.LogFetchAttempted,
             Diagnostics = logger.Messages,
             Envelope = ToEnvelope(result),
+            LogJsonl = result.Artifacts?.GetValueOrDefault(DidWebVhArtifacts.DidJsonl) as string,
         };
     }
 
@@ -187,25 +188,24 @@ public static class Replay
         => value.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ");
 
     /// <summary>
-    /// Reads the DID to resolve from the log's <paramref name="versionNumber"/>th entry, or its last
-    /// entry when resolving the latest version. The resolver binds the requested DID to the
-    /// <em>target</em> entry's <c>state.id</c> (DidWebVhMethod.cs:267), and a portable DID's
-    /// <c>state.id</c> changes domain mid-log — so taking the genesis id would fail
-    /// <c>portable-move</c> for a reason that has nothing to do with conformance.
+    /// Reads the DID and version ID from the same historical entry. An unversioned lookup uses
+    /// the last DID present in the log. A portable DID can change its domain mid-log.
     /// </summary>
-    public static string? ReadDidFromLog(string logPath, int? versionNumber = null)
+    public static (string? Did, string? VersionId) ReadLogTarget(string logPath, int? versionNumber = null)
     {
-        string? did = null;
+        string? latestDid = null;
         var seen = 0;
         foreach (var line in File.ReadLines(logPath))
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
-            seen++;
-            var id = JsonNode.Parse(line)?["state"]?["id"]?.GetValue<string>();
-            if (id is not null) did = id;
-            if (versionNumber is { } n && seen == n) return did;
+            if (versionNumber is { } ordinal && ++seen != ordinal) continue;
+
+            var entry = JsonNode.Parse(line);
+            var did = entry?["state"]?["id"]?.GetValue<string>();
+            if (versionNumber is not null) return (did, entry?["versionId"]?.GetValue<string>());
+            if (did is not null) latestDid = did;
         }
-        return did;
+        return (latestDid, null);
     }
 
     /// <summary>Reads the SCID a committed log declares in its genesis <c>parameters.scid</c>.</summary>
@@ -215,24 +215,6 @@ public static class Replay
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
             return JsonNode.Parse(line)?["parameters"]?["scid"]?.GetValue<string>();
-        }
-        return null;
-    }
-
-    /// <summary>
-    /// Maps a script's <c>versionNumber: N</c> to the log's Nth <c>versionId</c>. The suite resolves
-    /// historical versions by ordinal, which
-    /// <see cref="DidResolutionOptions"/> has no member for — it exposes only versionId and
-    /// versionTime. That gap is itself reported; this bridges it so the comparison can still run.
-    /// </summary>
-    public static string? VersionIdForNumber(string logPath, int versionNumber)
-    {
-        var seen = 0;
-        foreach (var line in File.ReadLines(logPath))
-        {
-            if (string.IsNullOrWhiteSpace(line)) continue;
-            if (++seen == versionNumber)
-                return JsonNode.Parse(line)?["versionId"]?.GetValue<string>();
         }
         return null;
     }

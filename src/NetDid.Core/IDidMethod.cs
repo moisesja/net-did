@@ -64,5 +64,8 @@ public enum DidMethodCapabilities
     /// The method maintains an append-only history of versions. When set, callers may opt
     /// into receiving the parsed history via <see cref="Model.DidResolutionOptions.IncludeLog"/>.
     /// </summary>
-    History = 32
+    History = 32,
+
+    /// <summary>The method resolves positive ordinals supplied in <see cref="DidResolutionOptions.VersionNumber"/>.</summary>
+    VersionNumber = 64
 }

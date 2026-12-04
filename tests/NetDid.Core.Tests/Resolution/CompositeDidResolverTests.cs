@@ -108,6 +108,22 @@ public class CompositeDidResolverTests
     }
 
     [Fact]
+    public async Task Issue159_ResolveAsync_RoutersRejectOrdinalForUnadvertisedMethod()
+    {
+        const string did = "did:example:123";
+        var method = CreateMockMethod("example", new DidDocument { Id = new Did(did) });
+        IDidResolver[] resolvers = [new CompositeDidResolver([method]), new DidManager([method])];
+
+        foreach (var resolver in resolvers)
+        {
+            var result = await resolver.ResolveAsync(did, new DidResolutionOptions { VersionNumber = 1 });
+
+            result.ResolutionMetadata.Error.Should().Be("invalidOptions");
+        }
+        await method.DidNotReceiveWithAnyArgs().ResolveAsync(default!, default, default);
+    }
+
+    [Fact]
     public async Task ResolveAsync_PassesOptionsThroughToMethod()
     {
         var method = CreateMockMethod("key");

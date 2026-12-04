@@ -26,6 +26,13 @@ public sealed class CompositeDidResolver : IDidResolver
         return method is not null && _methods.ContainsKey(method);
     }
 
+    public bool SupportsVersionNumber(string did)
+    {
+        var method = DidParser.ExtractMethod(did);
+        return method is not null && _methods.TryGetValue(method, out var didMethod)
+            && didMethod.Capabilities.HasFlag(DidMethodCapabilities.VersionNumber);
+    }
+
     public async Task<DidResolutionResult> ResolveAsync(string did, DidResolutionOptions? options = null, CancellationToken ct = default)
     {
         if (!DidParser.IsValid(did))
@@ -40,6 +47,9 @@ public sealed class CompositeDidResolver : IDidResolver
             _logger.LogWarning("Method not supported for DID: {Did}", did);
             return DidResolutionResult.MethodNotSupported(did);
         }
+
+        if (options?.VersionNumber is not null && !didMethod.Capabilities.HasFlag(DidMethodCapabilities.VersionNumber))
+            return DidResolutionResult.InvalidOptions(did);
 
         _logger.LogDebug("Routing resolution to {Method} for {Did}", method, did);
         return await didMethod.ResolveAsync(did, options, ct);

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Web;
 using NetDid.Core.Model;
 using NetDid.Core.Parsing;
@@ -10,6 +11,16 @@ namespace NetDid.Core.Resolution;
 /// </summary>
 public sealed class DefaultDidUrlDereferencer : IDidUrlDereferencer
 {
+    private const string VersionIdParameter = "versionId";
+    private const string VersionTimeParameter = "versionTime";
+    private const string VersionNumberParameter = "versionNumber";
+    private const string ServiceParameter = "service";
+    private const string ServiceTypeParameter = "serviceType";
+    private const string RelativeRefParameter = "relativeRef";
+
+    private static readonly string[] SingleValuedQueryParameters =
+        [VersionIdParameter, VersionTimeParameter, VersionNumberParameter, ServiceParameter, ServiceTypeParameter, RelativeRefParameter];
+
     private readonly IDidResolver _resolver;
 
     public DefaultDidUrlDereferencer(IDidResolver resolver)
@@ -23,14 +34,36 @@ public sealed class DefaultDidUrlDereferencer : IDidUrlDereferencer
             return DidUrlDereferencingResult.Error("invalidDidUrl");
 
         var accept = options?.Accept ?? DidContentTypes.JsonLd;
-        var queryParams = ParseQueryString(parsed.Query);
+        var queryParams = ParseQueryString(parsed.Query, out var duplicateNames);
+        if (duplicateNames.Overlaps(SingleValuedQueryParameters))
+            return DidUrlDereferencingResult.Error("invalidOptions");
 
-        // Step 1: Resolve the base DID, passing through versionId/versionTime if present
+        var versionId = queryParams.GetValueOrDefault(VersionIdParameter);
+        var versionTime = queryParams.GetValueOrDefault(VersionTimeParameter);
+        if (versionId is not null && versionTime is not null)
+            return DidUrlDereferencingResult.Error("invalidOptions");
+
+        int? versionNumber = null;
+        if (queryParams.TryGetValue(VersionNumberParameter, out var ordinal))
+        {
+            if (versionId is not null || versionTime is not null
+                || ordinal.AsSpan().ContainsAnyExceptInRange('0', '9')
+                || !int.TryParse(ordinal, NumberStyles.None, CultureInfo.InvariantCulture, out var number)
+                || number <= 0 || !_resolver.SupportsVersionNumber(parsed.Did))
+            {
+                return DidUrlDereferencingResult.Error("invalidOptions");
+            }
+
+            versionNumber = number;
+        }
+
+        // Step 1: Resolve the base DID with the requested version selectors.
         var resolutionOptions = new DidResolutionOptions
         {
             Accept = accept,
-            VersionId = queryParams.GetValueOrDefault("versionId"),
-            VersionTime = queryParams.GetValueOrDefault("versionTime")
+            VersionId = versionId,
+            VersionTime = versionTime,
+            VersionNumber = versionNumber
         };
         var resolution = await _resolver.ResolveAsync(parsed.Did, resolutionOptions, ct);
         if (resolution.DidDocument is null)
@@ -39,7 +72,7 @@ public sealed class DefaultDidUrlDereferencer : IDidUrlDereferencer
         var doc = resolution.DidDocument;
 
         // Step 2a: Service endpoint selection by service id (§7.2 service query)
-        if (queryParams.TryGetValue("service", out var serviceId))
+        if (queryParams.TryGetValue(ServiceParameter, out var serviceId))
         {
             var service = FindServiceById(doc, serviceId);
             if (service is null)
@@ -49,7 +82,7 @@ public sealed class DefaultDidUrlDereferencer : IDidUrlDereferencer
         }
 
         // Step 2b: Service endpoint selection by service type
-        if (queryParams.TryGetValue("serviceType", out var serviceType))
+        if (queryParams.TryGetValue(ServiceTypeParameter, out var serviceType))
         {
             var matchingServices = FindServicesByType(doc, serviceType);
             if (matchingServices.Count == 0)
@@ -59,7 +92,7 @@ public sealed class DefaultDidUrlDereferencer : IDidUrlDereferencer
             if (accept == "text/uri-list")
             {
                 var path = parsed.Path;
-                var relativeRef = queryParams.GetValueOrDefault("relativeRef");
+                var relativeRef = queryParams.GetValueOrDefault(RelativeRefParameter);
                 var fragment = parsed.Fragment;
                 var allUris = new List<string>();
 
@@ -228,7 +261,7 @@ public sealed class DefaultDidUrlDereferencer : IDidUrlDereferencer
         if (accept == "text/uri-list")
         {
             var path = parsed.Path;
-            var relativeRef = queryParams.GetValueOrDefault("relativeRef");
+            var relativeRef = queryParams.GetValueOrDefault(RelativeRefParameter);
             var fragment = parsed.Fragment;
 
             if (service.ServiceEndpoint.IsUri)
@@ -263,20 +296,23 @@ public sealed class DefaultDidUrlDereferencer : IDidUrlDereferencer
         return DidUrlDereferencingResult.Success(filteredDoc, accept);
     }
 
-    private static Dictionary<string, string> ParseQueryString(string? query)
+    private static Dictionary<string, string> ParseQueryString(string? query, out HashSet<string> duplicateNames)
     {
+        duplicateNames = new(StringComparer.Ordinal);
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
         if (string.IsNullOrEmpty(query))
-            return new Dictionary<string, string>();
+            return result;
 
-        var result = new Dictionary<string, string>();
-        var pairs = query.Split('&');
-        foreach (var pair in pairs)
+        foreach (var pair in query.Split('&'))
         {
             var parts = pair.Split('=', 2);
-            if (parts.Length == 2)
-                result[HttpUtility.UrlDecode(parts[0])] = HttpUtility.UrlDecode(parts[1]);
-            else if (parts.Length == 1)
-                result[HttpUtility.UrlDecode(parts[0])] = string.Empty;
+            var name = HttpUtility.UrlDecode(parts[0]);
+            var value = parts.Length == 2 ? HttpUtility.UrlDecode(parts[1]) : string.Empty;
+            if (!result.TryAdd(name, value))
+            {
+                duplicateNames.Add(name);
+                result[name] = value;
+            }
         }
         return result;
     }

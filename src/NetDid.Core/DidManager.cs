@@ -49,6 +49,8 @@ public sealed class DidManager : IDidManager, IDidResolver
         var method = DidParser.ExtractMethod(did);
         if (method is null || !_methods.TryGetValue(method, out var didMethod))
             return Task.FromResult(DidResolutionResult.MethodNotSupported(did));
+        if (options?.VersionNumber is not null && !didMethod.Capabilities.HasFlag(DidMethodCapabilities.VersionNumber))
+            return Task.FromResult(DidResolutionResult.InvalidOptions(did));
         return didMethod.ResolveAsync(did, options, ct);
     }
 
@@ -72,5 +74,12 @@ public sealed class DidManager : IDidManager, IDidResolver
     {
         var method = DidParser.ExtractMethod(did);
         return method is not null && _methods.ContainsKey(method);
+    }
+
+    public bool SupportsVersionNumber(string did)
+    {
+        var method = DidParser.ExtractMethod(did);
+        return method is not null && _methods.TryGetValue(method, out var didMethod)
+            && didMethod.Capabilities.HasFlag(DidMethodCapabilities.VersionNumber);
     }
 }

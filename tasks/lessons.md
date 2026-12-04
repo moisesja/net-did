@@ -811,3 +811,10 @@
 - `git diff --check` only sees uncommitted changes. Before a PR, also run
   `git diff origin/main...HEAD --check`; two blank lines at EOF reached the reviewer because the
   gate ran only the working-tree check. (PR #149 review round 2; now in `net-did-verify`.)
+- When adding a resolution selector, distinguish absent and empty values for every option in the
+  cache key. Check capability before using a cached result, and replay historical fixtures through
+  the existing selector as well as the new one. Include a warm-cache test and verify that an
+  unsupported selector never returns the current document. (PR #162 review round 1.)
+- When extending DID URL duplicate checks, review every query name the dereferencer consumes
+  and test encoded aliases. Update API listings and migration notes whenever resolver support
+  depends on a new public member that decorators need to forward. (PR #162 review round 2.)

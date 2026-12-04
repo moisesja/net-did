@@ -1369,4 +1369,125 @@ public class DefaultDidUrlDereferencerTests
         result.DereferencingMetadata.Error.Should().Be("invalidDidUrl");
         result.ContentStream.Should().BeNull();
     }
+
+    #region Issue #159 — version selectors
+
+    [Theory]
+    [InlineData("versionNumber")]
+    [InlineData("versionNumber=")]
+    [InlineData("versionNumber=0")]
+    [InlineData("versionNumber=-1")]
+    [InlineData("versionNumber=%2B1")]
+    [InlineData("versionNumber=1%00")]
+    [InlineData("versionNumber=1.0")]
+    [InlineData("versionNumber=2147483648")]
+    [InlineData("versionNumber=1&versionNumber=1")]
+    [InlineData("versionNumber=1&version%4Eumber=2")]
+    [InlineData("versionNumber=1&versionId=")]
+    [InlineData("versionNumber=1&versionTime=2000-01-01T00:00:00Z")]
+    [InlineData("versionId=first&versionId=second")]
+    [InlineData("versionId=first&vers%69onId=")]
+    [InlineData("versionTime=&versionTime=2000-01-01T00:00:00Z")]
+    [InlineData("versionId=first&versionTime=1999-01-01T00:00:00Z")]
+    [InlineData("versionTime=1999-01-01T00:00:00Z&versionId")]
+    public async Task Issue159_Dereference_RejectsInvalidVersionOptionsBeforeResolve(string query)
+    {
+        const string did = "did:example:123";
+        _resolver.SupportsVersionNumber(did).Returns(true);
+
+        var result = await _dereferencer.DereferenceAsync($"{did}?{query}");
+
+        result.DereferencingMetadata.Error.Should().Be("invalidOptions");
+        await _resolver.DidNotReceiveWithAnyArgs().ResolveAsync(default!, default, default);
+    }
+
+    [Fact]
+    public async Task Issue159_Dereference_RejectsUnsupportedOrdinalBeforeResolve()
+    {
+        const string did = "did:example:123";
+        var resolver = new LegacyResolver();
+        var dereferencer = new DefaultDidUrlDereferencer(resolver);
+
+        var unsupported = await dereferencer.DereferenceAsync($"{did}?versionNumber=1");
+        unsupported.DereferencingMetadata.Error.Should().Be("invalidOptions");
+        resolver.ResolveCalls.Should().Be(0);
+
+        var unversioned = await dereferencer.DereferenceAsync(did);
+        unversioned.DereferencingMetadata.Error.Should().Be("notFound");
+        resolver.ResolveCalls.Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData("versionNumber=01", 1)]
+    [InlineData("version%4Eumber=2147483647", int.MaxValue)]
+    public async Task Issue159_Dereference_ForwardsOrdinalToAnOptedInCustomResolver(string query, int ordinal)
+    {
+        const string did = "did:example:123";
+        _resolver.SupportsVersionNumber(did).Returns(true);
+        _resolver.ResolveAsync(did, Arg.Any<DidResolutionOptions>(), Arg.Any<CancellationToken>())
+            .Returns(DidResolutionResult.NotFound(did));
+
+        var result = await _dereferencer.DereferenceAsync($"{did}?{query}");
+
+        result.DereferencingMetadata.Error.Should().Be("notFound");
+        await _resolver.Received(1).ResolveAsync(did,
+            Arg.Is<DidResolutionOptions>(options => options.VersionNumber == ordinal),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData("service=missing&service=linked-domain")]
+    [InlineData("service=missing&%73ervice=linked-domain")]
+    [InlineData("serviceType=Missing&serviceType=LinkedDomains")]
+    [InlineData("serviceType=Missing&service%54ype=LinkedDomains")]
+    [InlineData("service=linked-domain&relativeRef=first&relativeRef=second")]
+    [InlineData("service=linked-domain&relativeRef=first&relative%52ef=second")]
+    [InlineData("versionNumber=1&service=missing&service=linked-domain")]
+    public async Task Issue159_Dereference_RejectsRepeatedServiceParametersBeforeResolve(string query)
+    {
+        const string did = "did:example:123";
+        _resolver.SupportsVersionNumber(did).Returns(true);
+        SetupResolverSuccess(CreateDocWithVmAndService());
+        var options = new DidUrlDereferencingOptions { Accept = "text/uri-list" };
+
+        var result = await _dereferencer.DereferenceAsync($"{did}?{query}", options);
+
+        result.DereferencingMetadata.Error.Should().Be("invalidOptions");
+        result.ContentStream.Should().BeNull();
+        await _resolver.DidNotReceiveWithAnyArgs().ResolveAsync(default!, default, default);
+        _resolver.DidNotReceiveWithAnyArgs().SupportsVersionNumber(default!);
+    }
+
+    [Fact]
+    public async Task Issue159_Dereference_UnknownDuplicateKeepsValidOrdinalAndService()
+    {
+        const string did = "did:example:123";
+        _resolver.SupportsVersionNumber(did).Returns(true);
+        SetupResolverSuccess(CreateDocWithVmAndService());
+        var options = new DidUrlDereferencingOptions { Accept = "text/uri-list" };
+
+        var result = await _dereferencer.DereferenceAsync(
+            $"{did}?versionNumber=1&service=linked-domain&extra=first&%65xtra=second", options);
+
+        result.DereferencingMetadata.Error.Should().BeNull();
+        result.ContentStream.Should().Be("https://example.com/");
+        await _resolver.Received(1).ResolveAsync(did,
+            Arg.Is<DidResolutionOptions>(resolution => resolution.VersionNumber == 1),
+            Arg.Any<CancellationToken>());
+    }
+
+    private sealed class LegacyResolver : IDidResolver
+    {
+        public int ResolveCalls { get; private set; }
+        public bool CanResolve(string did) => true;
+
+        public Task<DidResolutionResult> ResolveAsync(
+            string did, DidResolutionOptions? options = null, CancellationToken ct = default)
+        {
+            ResolveCalls++;
+            return Task.FromResult(DidResolutionResult.NotFound(did));
+        }
+    }
+
+    #endregion
 }

@@ -146,7 +146,8 @@ public sealed class DidWebVhMethod : DidMethodBase
         DidMethodCapabilities.Update |
         DidMethodCapabilities.Deactivate |
         DidMethodCapabilities.ServiceEndpoints |
-        DidMethodCapabilities.History;
+        DidMethodCapabilities.History |
+        DidMethodCapabilities.VersionNumber;
 
     /// <summary>
     /// did:webvh requires an Ed25519 update key (see <see cref="DidWebVhCreateOptions.UpdateKey"/>).
@@ -277,6 +278,13 @@ public sealed class DidWebVhMethod : DidMethodBase
                 _logger.LogWarning("Invalid did:webvh identifier {Did}. {Reason}",
                     loggedDid, DidUrlMapper.GetSafeRejectionReason(ex));
                 return DidResolutionResult.InvalidDid(did);
+            }
+
+            if (options is { VersionId: not null, VersionTime: not null }
+                || (options?.VersionNumber is { } versionNumber
+                    && (versionNumber <= 0 || options.VersionId is not null || options.VersionTime is not null)))
+            {
+                return DidResolutionResult.InvalidOptions(did);
             }
 
             _logger.LogDebug("Resolving {Did} from {Url}", loggedDid, logUrl);
@@ -1294,6 +1302,11 @@ public sealed class DidWebVhMethod : DidMethodBase
     {
         if (options is null)
             return entries.Count - 1; // Latest entry
+
+        // Chain validation requires contiguous ordinals starting at one. It authenticates the
+        // prefix through this position before resolution returns the selected entry.
+        if (options.VersionNumber is { } versionNumber)
+            return versionNumber > 0 && versionNumber <= entries.Count ? versionNumber - 1 : -1;
 
         // VersionId filtering
         if (options.VersionId is not null)

@@ -2,7 +2,7 @@
 
 - Suite: `decentralized-identity/didwebvh-test-suite` @ `f792ce4568c8c3efb3b6a055a1c2ba963dc00c35`
 - Scenarios: 30 (13 happy-path, 17 negative)
-- Harness: `tools/NetDid.Tools.WebVhVectors` — replays the suite's committed artifacts through `DidWebVhMethod` offline via a file-backed `IWebVhHttpClient`.
+- Harness: `tools/NetDid.Tools.WebVhVectors` — replays the suite's committed artifacts through `DidWebVhMethod` offline via a file-backed `IWebVhHttpClient`. Each historical target is resolved by both `versionNumber` and the full `versionId`. The harness checks agreement on errors, envelopes, and the raw log before reporting a result.
 
 Resolution recomputes the SCID and every entry hash (`LogChainValidator.cs:136-145`, `:194`), so a successful resolve of a foreign log is direct evidence that our hash encoding interoperates with that implementation — something our self-generated tests cannot establish.
 
@@ -12,6 +12,7 @@ Resolution recomputes the SCID and every entry hash (`LogChainValidator.cs:136-1
 |---|---:|---|
 | Happy-path logs accepted | 88 | 73 accepted, 15 rejected |
 | Happy-path exact match | 73 | 0 match, 73 diverge |
+| Historical selector agreement | 12 | 12 agree |
 | Negative vectors rejected | 21 | 21 rejected, 0 **accepted** |
 | Negative error code matches | 21 | 11 match, 10 differ |
 

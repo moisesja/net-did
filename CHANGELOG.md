@@ -56,6 +56,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   historical queries. The selected version supplies `ttl`, `portable`, and the document. Verified
   later deactivation also appears in historical metadata. TTL and the witness threshold use
   decimal strings. The portability flag represents controller policy. Relocation remains unsupported.
+- **did:webvh ordinal selection** (issue #159). Use `DidResolutionOptions.VersionNumber` or
+  `?versionNumber=N` to resolve the authenticated log entry at a positive ordinal. An ordinal
+  beyond the log returns `notFound`. Methods advertise support with
+  `DidMethodCapabilities.VersionNumber`. Custom resolvers and decorators advertise or forward
+  `IDidResolver.SupportsVersionNumber`. Unsupported ordinal requests return `invalidOptions`.
+- **Behavior change: DID URL query validation and version caching** (issue #159). Dereferencing
+  returns `invalidOptions` for repeated `service`, `serviceType`, `relativeRef`, `versionId`,
+  `versionTime`, or `versionNumber`, and for mixed version selectors. Direct did:webvh resolution
+  also rejects mixed selectors. The cache distinguishes omitted and empty values and keeps
+  each version and representation separate.
 
 ### Fixed
 
