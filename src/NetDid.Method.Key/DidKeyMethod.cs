@@ -40,32 +40,34 @@ public sealed class DidKeyMethod : DidMethodBase
         if (options is not DidKeyCreateOptions keyOptions)
             throw new ArgumentException($"Options must be {nameof(DidKeyCreateOptions)}.", nameof(options));
 
+        var keyType = keyOptions.KeyType;
         byte[] publicKey;
         VerificationMethodRepresentation representation = keyOptions.Representation;
 
         if (keyOptions.ExistingKey is not null)
         {
-            if (keyOptions.ExistingKey.KeyType != keyOptions.KeyType)
+            if (keyOptions.ExistingKey.KeyType != keyType)
                 throw new ArgumentException(
-                    $"ExistingKey.KeyType ({keyOptions.ExistingKey.KeyType}) must match KeyType ({keyOptions.KeyType}).");
+                    $"ExistingKey.KeyType ({keyOptions.ExistingKey.KeyType}) must match KeyType ({keyType}).");
 
-            publicKey = keyOptions.KeyType.NormalizeToCompressed(
-                keyOptions.ExistingKey.PublicKey.ToArray());
-            if ((keyOptions.KeyType is KeyType.Bls12381G1 or KeyType.Bls12381G2) &&
-                !keyOptions.KeyType.IsValidEcPoint(publicKey))
-                throw new ArgumentException("ExistingKey contains an invalid BLS public key.", nameof(options));
+            publicKey = keyOptions.ExistingKey.PublicKey.ToArray();
         }
         else
         {
-            using var keyPair = _keyGenerator.Generate(keyOptions.KeyType);
+            using var keyPair = _keyGenerator.Generate(keyType);
             publicKey = keyPair.PublicKey;
         }
 
-        var multibasePublicKey = BuildMultibasePublicKey(keyOptions.KeyType, publicKey);
+        // Validate the original point because SEC1 compression discards the Y coordinate.
+        var encodedKey = keyType.IsValidEcPoint(publicKey) ? keyType.NormalizeToCompressed(publicKey) : null;
+        if (encodedKey is null || !keyType.IsValidKeyLength(encodedKey.Length))
+            throw new ArgumentException($"The public key is invalid for {keyType}.", nameof(options));
+
+        var multibasePublicKey = BuildMultibasePublicKey(keyType, encodedKey);
         var did = $"did:key:{multibasePublicKey}";
 
         var doc = BuildDocument(
-            did, keyOptions.KeyType, publicKey, multibasePublicKey,
+            did, keyType, encodedKey, multibasePublicKey,
             representation, keyOptions.EnableEncryptionKeyDerivation);
 
         return Task.FromResult(new DidCreateResult
@@ -106,6 +108,12 @@ public sealed class DidKeyMethod : DidMethodBase
                     ContentType = DidContentTypes.JsonLd
                 }
             });
+        }
+        catch (Exception ex) when (ex is TypeInitializationException or DllNotFoundException
+            or EntryPointNotFoundException or BadImageFormatException)
+        {
+            return Task.FromResult(DidResolutionResult.InternalError(did,
+                "A dependency required for DID resolution could not be loaded or initialized."));
         }
         catch (Exception)
         {

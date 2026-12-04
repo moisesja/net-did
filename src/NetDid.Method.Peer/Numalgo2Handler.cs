@@ -62,7 +62,8 @@ internal sealed class Numalgo2Handler
             // so NetDid never mints a DID whose document it could not serialize (issue #145).
             doc = Resolve(did, did["did:peer:".Length..]);
         }
-        catch (Exception ex) when (ex is not ArgumentException)
+        catch (Exception ex) when (ex is not (ArgumentException or TypeInitializationException
+            or DllNotFoundException or EntryPointNotFoundException or BadImageFormatException))
         {
             throw new ArgumentException(
                 "The keys and services do not encode a resolvable did:peer:2 document.", ex);
@@ -168,7 +169,7 @@ internal sealed class Numalgo2Handler
     {
         // Validate the embedded Multikey the same way did:key and numalgo 0 do:
         // decode multibase, decode multicodec, map to KeyType, length-check, EC point-check.
-        // Any failure throws and the outer DidPeerMethod.ResolveCoreAsync returns invalidDid.
+        // The outer resolver distinguishes malformed key data from dependency initialization failures.
         var decoded = Multibase.Decode(multibaseKey);
         var (codec, rawKey) = Multicodec.Decode(decoded);
         var keyType = KeyTypeExtensions.FromMulticodec(codec);

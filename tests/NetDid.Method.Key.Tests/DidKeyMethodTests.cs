@@ -140,22 +140,56 @@ public class DidKeyMethodTests
     }
 
     [Theory]
-    [InlineData(KeyType.Bls12381G1, 48)]
-    [InlineData(KeyType.Bls12381G2, 96)]
-    public async Task Create_WithInvalidExistingBlsPublicKey_Throws(KeyType keyType, int publicKeyLength)
+    [InlineData(KeyType.Ed25519, 5, 0, 0)]
+    [InlineData(KeyType.X25519, 5, 0, 0)]
+    [InlineData(KeyType.P256, 33, 0x02, 0xff)]
+    [InlineData(KeyType.P256, 65, 0x04, 0xff)]
+    [InlineData(KeyType.P384, 49, 0x02, 0xff)]
+    [InlineData(KeyType.P521, 67, 0x02, 0xff)]
+    [InlineData(KeyType.Secp256k1, 33, 0x02, 0xff)]
+    [InlineData(KeyType.Bls12381G1, 48, 0, 0)]
+    [InlineData(KeyType.Bls12381G1, 48, 0xc0, 0)]
+    [InlineData(KeyType.Bls12381G2, 95, 0xc0, 0)]
+    [InlineData(KeyType.Bls12381G2, 96, 0xc0, 0)]
+    [InlineData(KeyType.Bls12381G2, 96, 0x9f, 0xff)]
+    public async Task Create_WithInvalidExistingPublicKey_Throws(
+        KeyType keyType, int length, byte prefix, byte fill)
+    {
+        var publicKey = new byte[length];
+        Array.Fill(publicKey, fill);
+        publicKey[0] = prefix;
+
+        await AssertInvalidExistingPublicKey(keyType, publicKey);
+    }
+
+    [Fact]
+    public async Task Create_WithInvalidUncompressedP256Y_Throws()
+    {
+        using var validKey = _keyGen.Generate(KeyType.P256);
+        var publicKey = new byte[65];
+        publicKey[0] = 0x04;
+        validKey.PublicKey.AsSpan(1).CopyTo(publicKey.AsSpan(1));
+        publicKey.AsSpan(33).Fill(0xff);
+
+        // Compression retains only X and Y parity. The out-of-range Y must be checked too.
+        await AssertInvalidExistingPublicKey(KeyType.P256, publicKey);
+    }
+
+    private async Task AssertInvalidExistingPublicKey(KeyType keyType, byte[] publicKey)
     {
         using var signer = new KeyPairSigner(new KeyPair
         {
             KeyType = keyType,
-            PublicKey = new byte[publicKeyLength],
+            PublicKey = publicKey,
             PrivateKey = new byte[32]
         }, _crypto);
 
-        await Assert.ThrowsAsync<ArgumentException>(() => _method.CreateAsync(new DidKeyCreateOptions
+        var exception = await Assert.ThrowsAsync<ArgumentException>("options", () => _method.CreateAsync(new DidKeyCreateOptions
         {
             KeyType = keyType,
             ExistingKey = signer
         }));
+        exception.Message.Should().Contain($"public key is invalid for {keyType}");
     }
 
     [Fact]
@@ -352,6 +386,25 @@ public class DidKeyMethodTests
         var resolved = await _method.ResolveAsync(did);
         resolved.DidDocument.Should().BeNull();
         resolved.ResolutionMetadata.Error.Should().Be("invalidDid");
+    }
+
+    [Theory]
+    [InlineData(KeyType.Bls12381G1, 48, 0xc0, 0)]
+    [InlineData(KeyType.Bls12381G2, 96, 0xc0, 0)]
+    [InlineData(KeyType.Bls12381G2, 96, 0x9f, 0xff)]
+    public async Task Resolve_InvalidBlsPublicKey_ReturnsInvalidDid(
+        KeyType keyType, int length, byte prefix, byte fill)
+    {
+        var publicKey = new byte[length];
+        Array.Fill(publicKey, fill);
+        publicKey[0] = prefix;
+        var multibase = Multibase.Encode(Multicodec.Prefix(keyType.GetMulticodec(), publicKey),
+            MultibaseEncoding.Base58Btc);
+
+        var result = await _method.ResolveAsync($"did:key:{multibase}");
+
+        result.DidDocument.Should().BeNull();
+        result.ResolutionMetadata.Error.Should().Be("invalidDid");
     }
 
     private async Task AssertNistUncompressedNormalization(

@@ -84,6 +84,12 @@ public sealed class DidPeerMethod : DidMethodBase
                 }
             });
         }
+        catch (Exception ex) when (ex is TypeInitializationException or DllNotFoundException
+            or EntryPointNotFoundException or BadImageFormatException)
+        {
+            return Task.FromResult(DidResolutionResult.InternalError(did,
+                "A dependency required for DID resolution could not be loaded or initialized."));
+        }
         catch (Exception)
         {
             return Task.FromResult(DidResolutionResult.InvalidDid(did));

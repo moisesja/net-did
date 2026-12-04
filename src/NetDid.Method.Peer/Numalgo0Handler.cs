@@ -28,9 +28,7 @@ internal sealed class Numalgo0Handler
             keyType = options.ExistingKey.KeyType;
             if (options.InceptionKeyType.HasValue && options.InceptionKeyType.Value != keyType)
                 throw new ArgumentException("ExistingKey.KeyType must match InceptionKeyType.");
-            publicKey = keyType.NormalizeToCompressed(options.ExistingKey.PublicKey.ToArray());
-            if ((keyType is KeyType.Bls12381G1 or KeyType.Bls12381G2) && !keyType.IsValidEcPoint(publicKey))
-                throw new ArgumentException("ExistingKey contains an invalid BLS public key.", nameof(options));
+            publicKey = options.ExistingKey.PublicKey.ToArray();
         }
         else
         {
@@ -39,10 +37,15 @@ internal sealed class Numalgo0Handler
             publicKey = keyPair.PublicKey;
         }
 
-        var multibaseKey = BuildMultibase(keyType, publicKey);
+        // Validate the original point because SEC1 compression discards the Y coordinate.
+        var encodedKey = keyType.IsValidEcPoint(publicKey) ? keyType.NormalizeToCompressed(publicKey) : null;
+        if (encodedKey is null || !keyType.IsValidKeyLength(encodedKey.Length))
+            throw new ArgumentException($"The public key is invalid for {keyType}.", nameof(options));
+
+        var multibaseKey = BuildMultibase(keyType, encodedKey);
         var did = $"did:peer:0{multibaseKey}";
 
-        var doc = BuildDocument(did, keyType, publicKey, multibaseKey);
+        var doc = BuildDocument(did, keyType, encodedKey, multibaseKey);
         return new DidCreateResult
         {
             Did = new Did(did),
@@ -50,7 +53,7 @@ internal sealed class Numalgo0Handler
         };
     }
 
-    public DidDocument? Resolve(string did, string methodSpecificId)
+    public DidDocument Resolve(string did, string methodSpecificId)
     {
         // methodSpecificId starts with '0', skip it to get the multibase portion
         var multibaseKey = methodSpecificId[1..];
@@ -58,11 +61,8 @@ internal sealed class Numalgo0Handler
         var (codec, rawKey) = Multicodec.Decode(decoded);
         var keyType = KeyTypeExtensions.FromMulticodec(codec);
 
-        if (!keyType.IsValidKeyLength(rawKey.Length))
-            return null;
-
-        if (!keyType.IsValidEcPoint(rawKey))
-            return null;
+        if (!keyType.IsValidKeyLength(rawKey.Length) || !keyType.IsValidEcPoint(rawKey))
+            throw new FormatException($"Invalid {keyType} public key in did:peer:0.");
 
         return BuildDocument(did, keyType, rawKey, multibaseKey);
     }

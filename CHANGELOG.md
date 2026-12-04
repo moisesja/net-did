@@ -7,14 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Upgraded NetCrypto from 1.7.1 to 1.9.1. Applications that verify BBS proofs through the
+  `IBbsCryptoProvider` registered by `AddNetDid()` pick up fixes for forged presentations,
+  identity keys and proof points, incorrect disclosed-message index binding, and unbounded
+  work in proof verification. The upgrade also isolates and wipes provider-facing private-key
+  buffers and includes the 1.9.1 fix for the BBS signing stack-exhaustion regression in 1.9.0.
+  [NetCrypto release notes](https://github.com/moisesja/crypto-dotnet/blob/v1.9.1/CHANGELOG.md)
+
 ### Changed
 
-- Upgraded [NetCrypto](https://www.nuget.org/packages/NetCrypto/1.9.1) from 1.7.1 to 1.9.1,
-  bringing upstream BBS verification and private-key handling fixes. BLS12-381 DID key
-  resolution now requires canonical compressed, non-identity public keys in the prime-order
-  subgroup. `did:key` and `did:peer:0` creation now reject existing BLS keys that fail the same
-  validation. Applications using NetCrypto's provider-backed signers or in-memory key stores
-  must supply private keys in the algorithm's raw format.
+- **DID key validation.** `did:key` and `did:peer:0` creation now throw `ArgumentException` for
+  invalid public-key lengths or points across all supported key types. Valid uncompressed SEC1
+  points are still normalized before encoding. Some BLS12-381 `did:key`, `did:peer:0`, and
+  `did:peer:2` identifiers that resolved in NetDid 4.0.0 now return `invalidDid` because their
+  embedded keys are non-canonical, the identity, or outside the prime-order subgroup.
+  `did:peer:0` now reports malformed embedded keys as `invalidDid` instead of `notFound`.
+- **BLS native dependency.** Validating BLS12-381 DID keys requires a loadable blst library.
+  `Nethermind.Crypto.Bls` 1.0.5 ships native assets for `linux-x64`, `linux-arm64`, `osx-x64`,
+  `osx-arm64`, and `win-x64`. A dependency load or initialization failure during resolution reports
+  `internalError`.
+- **NetCrypto callers.** BBS `VerifyProof` requires strictly ascending `revealedIndices`, rejects
+  proofs with trailing bytes, and rejects proofs covering more than 4,096 messages by default.
+  BLS `Verify` requires compressed public keys and signatures. Provider-backed signing with
+  `KeyPairSigner` and provider-backed signing and key agreement with `InMemoryKeyStore` or
+  `CapableInMemoryKeyStore` require raw private keys of 48 bytes for P-384, 66 bytes for P-521,
+  and 32 bytes for the other supported types.
 
 ## [4.0.0] - 2026-10-28
 

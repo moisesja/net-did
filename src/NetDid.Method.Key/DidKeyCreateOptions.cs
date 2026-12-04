@@ -19,6 +19,7 @@ public sealed record DidKeyCreateOptions : DidCreateOptions
     /// Optional: wrap an existing key instead of generating a new one.
     /// When provided, the did:key is derived from ExistingKey.PublicKey.
     /// ExistingKey.KeyType must match KeyType (validated at creation time).
+    /// Creation validates the public key and normalizes valid uncompressed SEC1 points.
     /// Accepts any ISigner — works with both in-memory KeyPairSigner and
     /// HSM-backed signers where the private key never leaves the enclave.
     /// </summary>
