@@ -3122,83 +3122,25 @@ var vm = result.ContentStream as VerificationMethod
     ?? throw new VerificationException($"Expected VerificationMethod, got {result.ContentStream?.GetType().Name}");
 ```
 
-**Convenience wrapper**: For consumers that only need verification method resolution (a common case), NetDid also provides `IVerificationMethodResolver` — a thin wrapper around `IDidUrlDereferencer` that handles the type extraction:
+**Convenience wrapper**. `IVerificationMethodResolver.ResolveKeyAsync` delegates DID URL
+dereferencing to `IDidUrlDereferencer` and returns the key type and raw public key bytes.
+It returns `null` for a result without extractable key material, including
+address-only `blockchainAccountId` entries. See §8.5 for how did:ethr resolution can supply
+full public keys from on-chain events.
 
-```csharp
-public interface IVerificationMethodResolver
-{
-    /// Convenience method: dereference a DID URL and extract the verification method.
-    /// Returns null if the URL cannot be dereferenced or does not point to a verification method.
-    Task<ResolvedVerificationMethod?> ResolveVerificationMethodAsync(
-        string didUrl, CancellationToken ct = default);
-}
+The default resolver prefers `publicKeyMultibase`. It decodes the Multikey with NetCid and
+uses NetCrypto to check the expected length and validate the SEC1 or BLS12-381 point.
+SEC1 Multikeys use the compressed representation. A BLS12-381 G1 or G2 public key must use
+the canonical compressed encoding of a non-identity point in the prime-order subgroup.
+With `publicKeyJwk`, the resolver calls NetCrypto for extraction and then checks the returned
+key length. NetCrypto already checks EC and BLS12-381 points during JWK extraction.
+Validation of Ed25519 and X25519 in both representations is limited to length.
 
-public sealed record ResolvedVerificationMethod
-{
-    public required string Id { get; init; }
-    public required KeyType KeyType { get; init; }
-    public required byte[] PublicKey { get; init; }
-    public required string Controller { get; init; }
-}
-
-/// Default implementation delegates to IDidUrlDereferencer and extracts
-/// verification-ready key material from the W3C data-model properties.
-public sealed class DefaultVerificationMethodResolver : IVerificationMethodResolver
-{
-    private readonly IDidUrlDereferencer _dereferencer;
-
-    public DefaultVerificationMethodResolver(IDidUrlDereferencer dereferencer)
-        => _dereferencer = dereferencer;
-
-    public async Task<ResolvedVerificationMethod?> ResolveVerificationMethodAsync(
-        string didUrl, CancellationToken ct = default)
-    {
-        var result = await _dereferencer.DereferenceAsync(didUrl, ct: ct);
-        if (result.ContentStream is not VerificationMethod vm)
-            return null;
-
-        // Extract KeyType + raw public key bytes from the representation stored
-        // in the VerificationMethod. Multikey/Multibase is the preferred path;
-        // JWK is the fallback.
-        KeyType keyType;
-        byte[] publicKey;
-
-        if (vm.PublicKeyMultibase is not null)
-        {
-            // Multibase-decode → multicodec-decode → (KeyType, rawKeyBytes)
-            var prefixed = MultibaseEncoder.Decode(vm.PublicKeyMultibase);
-            (keyType, publicKey) = MulticodecEncoder.Decode(prefixed);
-        }
-        else if (vm.PublicKeyJwk is not null)
-        {
-            (keyType, publicKey) = JwkConverter.ExtractPublicKey(vm.PublicKeyJwk);
-        }
-        else if (vm.BlockchainAccountId is not null)
-        {
-            // BlockchainAccountId (CAIP-10) contains only an Ethereum address — the
-            // keccak256 hash of the public key, not the key itself. Standard signature
-            // verification requires the full public key, so this path cannot produce a
-            // ResolvedVerificationMethod. Callers verifying against address-only VMs must
-            // use ecrecover-based verification (recover the public key from the signature,
-            // derive the address, compare). See §8.5 for how did:ethr resolution produces
-            // VMs with full public key material when available from on-chain events.
-            return null;
-        }
-        else
-        {
-            return null; // No recognized key material representation
-        }
-
-        return new ResolvedVerificationMethod
-        {
-            Id = vm.Id,
-            KeyType = keyType,
-            PublicKey = publicKey,
-            Controller = vm.Controller.ToString()
-        };
-    }
-}
-```
+Malformed Multibase or Multicodec encoding propagates NetCid's `CidFormatException`, a
+`FormatException`. An unsupported key type, malformed JWK, incorrect key length, or invalid
+BLS12-381 key raises `ArgumentException`. An invalid elliptic-curve point raises
+`CryptographicException` for EC JWKs and for SEC1 Multikeys of the expected length.
+A BLS native initialization failure propagates as `TypeInitializationException`.
 
 ### 13.2 Usage in zcap-dotnet
 
@@ -3210,10 +3152,10 @@ var result = await dereferencer.DereferenceAsync(invocation.Proof.VerificationMe
 var vm = result.ContentStream as VerificationMethod;
 
 // Option B — convenience wrapper (preferred for verification):
-// Returns a ResolvedVerificationMethod with KeyType + raw PublicKey bytes,
-// ready for cryptographic operations.
-var resolved = await verificationMethodResolver.ResolveVerificationMethodAsync(
-    invocation.Proof.VerificationMethod);
+// Returns the key type and public key bytes.
+var resolved = await verificationMethodResolver.ResolveKeyAsync(
+    invocation.Proof.VerificationMethod)
+    ?? throw new VerificationException("No public key found for the verification method.");
 
 bool signatureValid = cryptoProvider.Verify(
     resolved.KeyType,

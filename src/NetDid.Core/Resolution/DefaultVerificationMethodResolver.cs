@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using NetCid;
 using NetCrypto;
 using NetDid.Core.Model;
@@ -6,7 +7,7 @@ namespace NetDid.Core.Resolution;
 
 /// <summary>
 /// Default implementation of <see cref="IVerificationMethodResolver"/>.
-/// Dereferences a DID URL and extracts key type + public key bytes.
+/// Dereferences a DID URL and extracts the key type and public key bytes.
 /// </summary>
 public sealed class DefaultVerificationMethodResolver : IVerificationMethodResolver
 {
@@ -15,6 +16,12 @@ public sealed class DefaultVerificationMethodResolver : IVerificationMethodResol
     public DefaultVerificationMethodResolver(IDidUrlDereferencer dereferencer)
         => _dereferencer = dereferencer;
 
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Multikey decoding propagates <see cref="FormatException"/> from NetCid. The resolver
+    /// checks key length after JWK extraction from NetCrypto. Validation of Ed25519 and
+    /// X25519 keys is limited to length.
+    /// </remarks>
     public async Task<(KeyType KeyType, byte[] PublicKey)?> ResolveKeyAsync(
         string didUrl, CancellationToken ct = default)
     {
@@ -29,6 +36,18 @@ public sealed class DefaultVerificationMethodResolver : IVerificationMethodResol
             var decoded = Multibase.Decode(vm.PublicKeyMultibase);
             var (codec, rawKey) = Multicodec.Decode(decoded);
             var keyType = KeyTypeExtensions.FromMulticodec(codec);
+            if (!keyType.IsValidKeyLength(rawKey.Length))
+                throw new ArgumentException($"Multikey public key has an invalid length for {keyType}.");
+
+            if (!keyType.IsValidEcPoint(rawKey))
+            {
+                var message = $"Multikey public key is not valid for {keyType}.";
+                if (keyType is KeyType.Bls12381G1 or KeyType.Bls12381G2)
+                    throw new ArgumentException(message);
+
+                throw new CryptographicException(message);
+            }
+
             return (keyType, rawKey);
         }
 
@@ -36,6 +55,9 @@ public sealed class DefaultVerificationMethodResolver : IVerificationMethodResol
         if (vm.PublicKeyJwk is not null)
         {
             var (keyType, publicKey) = JwkConverter.ExtractPublicKey(vm.PublicKeyJwk);
+            if (!keyType.IsValidKeyLength(publicKey.Length))
+                throw new ArgumentException($"JWK public key has an invalid length for {keyType}.");
+
             return (keyType, publicKey);
         }
 
