@@ -271,7 +271,15 @@ public sealed class DidWebVhMethod : DidMethodBase
             }
             catch (Exception ex) when (ex is ArgumentException or UriFormatException)
             {
-                _logger.LogWarning("Invalid did:webvh identifier");
+                // ResolveAsync has already checked the DID Core character set. Log the
+                // original encoded identifier with a bounded size and a library-owned reason.
+                const int maxLoggedDidLength = 256;
+                const string truncated = "...";
+                var loggedDid = did.Length <= maxLoggedDidLength
+                    ? did
+                    : did[..(maxLoggedDidLength - truncated.Length)] + truncated;
+                _logger.LogWarning("Invalid did:webvh identifier {Did}. {Reason}",
+                    loggedDid, DidUrlMapper.GetSafeRejectionReason(ex));
                 return DidResolutionResult.InvalidDid(did);
             }
 

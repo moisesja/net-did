@@ -90,7 +90,7 @@ Each row is one root cause. `Cases` counts the (scenario × implementation) repl
 
 Two independent axes. **Rejected** is the security-relevant question — did we refuse the malicious input at all. **Code** is the conformance question — did we refuse it with the error the suite specifies. Our resolver's vocabulary is `invalidDid` / `methodNotSupported` / `notFound` / `invalidDidLog` / `witnessValidationFailed`; the suite specifies `invalidDid` / `invalidProof` / `invalidParameters`.
 
-URL-only vectors can have a placeholder or malformed SCID as well as a malformed location. Their results establish error-code behavior. The resolver tests also use valid SCIDs to isolate domain, port, and path rules. A committed log can be rejected before it is read when its requested DID fails identifier validation.
+URL-only vectors can have a placeholder or malformed SCID as well as a malformed location. Their results establish error-code behavior. The resolver tests also use valid SCIDs to isolate domain, port, and path rules. For committed-log rows, `(no fetch)` means the resolver never requested the log from the file-backed client.
 
 | Scenario | Input | Expected | Actual | Rejected | Code |
 |---|---|---|---|---|---|
@@ -106,9 +106,9 @@ URL-only vectors can have a placeholder or malformed SCID as well as a malformed
 | `negative-pct-encoded-traversal` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `invalidDid` | yes | match |
 | `negative-pct-encoded-traversal` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `invalidDid` | yes | match |
 | `negative-pct-encoded-traversal` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `invalidDid` | yes | match |
-| `negative-portable-scid-swap` | committed log | `invalidDid` | `invalidDid` | yes | match |
+| `negative-portable-scid-swap` | committed log (no fetch) | `invalidDid` | `invalidDid` | yes | match |
 | `negative-pre-rotation-omit-updatekeys` | committed log | `invalidParameters` | `invalidDidLog` | yes | differ |
-| `negative-scid-mismatch-genesis` | committed log | `invalidDid` | `invalidDid` | yes | match |
+| `negative-scid-mismatch-genesis` | committed log (no fetch) | `invalidDid` | `invalidDid` | yes | match |
 | `negative-unknown-method-version` | committed log | `invalidDid` | `invalidDidLog` | yes | differ |
 | `negative-versiontime-future` | committed log | `invalidDid` | `invalidDidLog` | yes | differ |
 | `negative-versiontime-non-monotonic` | committed log | `invalidDid` | `invalidDidLog` | yes | differ |

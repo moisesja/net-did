@@ -2,6 +2,7 @@ using System.Text;
 using AwesomeAssertions;
 using NetCid;
 using NetCrypto;
+using NetDid.Core.Parsing;
 using NetDid.Method.WebVh;
 
 namespace NetDid.Method.WebVh.Tests;
@@ -170,11 +171,6 @@ public class DidUrlMapperTests
     [InlineData(DidPrefix + "2130706433")]
     [InlineData(DidPrefix + "0177.0.0.1")]
     [InlineData(DidPrefix + "0x7f000001")]
-    [InlineData(DidPrefix + "localhost。")]
-    [InlineData(DidPrefix + "localhost．")]
-    [InlineData(DidPrefix + "localhost｡")]
-    [InlineData(DidPrefix + "１２７。０。０。１")]
-    [InlineData(DidPrefix + "127。0。0。1")]
     [InlineData(DidPrefix + "169.254.169.254")]
     [InlineData(DidPrefix + "172.16.0.1")]
     [InlineData(DidPrefix + "172.31.255.255")]
@@ -185,6 +181,34 @@ public class DidUrlMapperTests
         var act = () => DidUrlMapper.MapToLogUrl(did);
 
         act.Should().Throw<ArgumentException>();
+    }
+
+    [Theory]
+    [InlineData("sub.localhost。")]
+    [InlineData("sub.localhost．")]
+    [InlineData("sub.localhost｡")]
+    [InlineData("１２７。０.０.１")]
+    [InlineData("127。0.0.1")]
+    public void Issue139_MapToLogUrl_RejectsEncodedInternationalizedNonDnsHosts(string host)
+    {
+        var did = DidPrefix + Uri.EscapeDataString(host);
+        DidParser.IsValid(did).Should().BeTrue();
+
+        var act = () => DidUrlMapper.MapToLogUrl(did);
+
+        act.Should().Throw<ArgumentException>()
+            .WithMessage("The did:webvh host must be a fully qualified DNS name.*");
+    }
+
+    [Fact]
+    public void Issue139_GetSafeRejectionReason_DiscardsFrameworkExceptionText()
+    {
+        const string fallback = "The identifier could not be mapped to an HTTPS URL.";
+
+        DidUrlMapper.GetSafeRejectionReason(new ArgumentException("Framework argument detail"))
+            .Should().Be(fallback);
+        DidUrlMapper.GetSafeRejectionReason(new UriFormatException("Framework URI detail"))
+            .Should().Be(fallback);
     }
 
     [Fact]
