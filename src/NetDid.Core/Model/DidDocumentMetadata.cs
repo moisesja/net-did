@@ -36,6 +36,14 @@ public sealed record DidDocumentMetadata
     [JsonConverter(typeof(FractionalUtcDateTimeOffsetJsonConverter))]
     public DateTimeOffset? VersionTime { get; init; }
 
+    /// <summary>The verified self-certifying identifier of a resolved did:webvh DID.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Scid { get; init; }
+
+    /// <summary>The one-based ordinal of the selected did:webvh log entry.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? VersionNumber { get; init; }
+
     public string? NextVersionId { get; init; }
     public string? NextUpdate { get; init; }
     public IReadOnlyList<string>? EquivalentId { get; init; }
@@ -58,6 +66,8 @@ public sealed record DidDocumentMetadata
         if (VersionId is not null) dict["versionId"] = VersionId;
         if (VersionTime.HasValue)
             dict["versionTime"] = FractionalUtcDateTimeOffsetJsonConverter.Format(VersionTime.Value);
+        if (Scid is not null) dict["scid"] = Scid;
+        if (VersionNumber.HasValue) dict["versionNumber"] = VersionNumber.Value;
         if (NextVersionId is not null) dict["nextVersionId"] = NextVersionId;
         if (NextUpdate is not null) dict["nextUpdate"] = NextUpdate;
         if (EquivalentId is not null) dict["equivalentId"] = EquivalentId;

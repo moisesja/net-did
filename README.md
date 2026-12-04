@@ -717,11 +717,14 @@ The result includes `Artifacts["did.jsonl"]` (the verifiable log) and `Artifacts
 ### Resolve a did:webvh
 
 ```csharp
-var resolved = await didWebVh.ResolveAsync("did:webvh:z6Rk8Rx...:example.com");
+var resolved = await didWebVh.ResolveAsync("did:webvh:QmScid...:example.com");
 var doc = resolved.DidDocument!;
+var metadata = resolved.DocumentMetadata!;
 
 Console.WriteLine(doc.Service![0].Type);  // "TurtleShellPds"
-Console.WriteLine(resolved.DocumentMetadata!.VersionId);  // "1-z6Rk8Rx..."
+Console.WriteLine(metadata.VersionId);  // "1-QmEntryHash..."
+Console.WriteLine(metadata.VersionNumber);  // 1
+Console.WriteLine(metadata.Scid);  // "QmScid..."
 ```
 
 Resolution fetches the `did.jsonl` log over HTTPS, validates the hash chain and Data Integrity Proofs, and returns the latest DID Document. The resolved view materializes did:webvh's implicit `#files` (`relativeRef`) and `#whois` (`LinkedVerifiablePresentation`) services when absent; controller-defined relative or absolute service ids take precedence. For a root DID their default endpoints are `https://example.com/` and `https://example.com/whois.vp`; deployment-path DIDs place them beside `did.jsonl`, without a `.well-known` segment.

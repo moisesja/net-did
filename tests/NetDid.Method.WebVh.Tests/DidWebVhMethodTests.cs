@@ -1329,6 +1329,51 @@ public class DidWebVhMethodTests
         resolveResult.DocumentMetadata!.VersionId.Should().Be(v1VersionId);
     }
 
+    #region Issue #137 — did:webvh document metadata
+
+    [Theory]
+    [InlineData(false, 2)]
+    [InlineData(true, 1)]
+    public async Task Issue137_Resolve_ReportsScidAndSelectedVersionNumber(
+        bool historical, int expectedVersionNumber)
+    {
+        var (method, httpClient) = CreateMethod();
+        var signer = CreateEd25519Signer();
+        var created = await method.CreateAsync(new DidWebVhCreateOptions
+        {
+            Domain = "example.com",
+            UpdateKey = signer
+        });
+        var did = created.Did.Value;
+        var updated = await method.UpdateAsync(did, new DidWebVhUpdateOptions
+        {
+            CurrentLogContent = Encoding.UTF8.GetBytes((string)created.Artifacts![DidWebVhArtifacts.DidJsonl]),
+            SigningKey = signer
+        });
+        httpClient.SetLogResponse(DidUrlMapper.MapToLogUrl(did),
+            Encoding.UTF8.GetBytes((string)updated.Artifacts![DidWebVhArtifacts.DidJsonl]));
+        var options = historical ? new DidResolutionOptions { VersionId = created.Metadata!.VersionId } : null;
+
+        var resolved = await method.ResolveAsync(did, options);
+
+        resolved.ResolutionMetadata.Error.Should().BeNull();
+        resolved.Artifacts.Should().BeNull();
+        var expectedScid = did.Split(':')[2];
+        var metadata = resolved.DocumentMetadata!;
+        var properties = metadata.ToPropertyDictionary();
+        properties.Should().ContainKeys("scid", "versionNumber");
+        properties.Should().Contain("scid", expectedScid)
+            .And.Contain("versionNumber", expectedVersionNumber);
+        var json = JsonSerializer.SerializeToElement(metadata, new JsonSerializerOptions
+        {
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+        });
+        json.GetProperty("scid").GetString().Should().Be(expectedScid);
+        json.GetProperty("versionNumber").GetInt32().Should().Be(expectedVersionNumber);
+    }
+
+    #endregion
+
     [Fact]
     public async Task Issue20_Resolve_EarlierVersion_SucceedsWithPartialChainValidation()
     {

@@ -35,6 +35,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `CapableInMemoryKeyStore` require raw private keys of 48 bytes for P-384, 66 bytes for P-521,
   and 32 bytes for the other supported types.
 
+### Fixed
+
+- **did:webvh resolution metadata** (issue #137). Resolution now returns the verified `scid`
+  and the selected entry's numeric `versionNumber`, including for historical versions.
+
 ## [4.0.0] - 2026-10-28
 
 **Upgrading from 3.1.0.** The major version is for one wire-format break: witnessed did:webvh DIDs.

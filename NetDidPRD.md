@@ -258,6 +258,8 @@ public sealed record DidDocumentMetadata
     public DateTimeOffset? Updated { get; init; }
     public bool? Deactivated { get; init; }
     public string? VersionId { get; init; }
+    public string? Scid { get; init; }
+    public int? VersionNumber { get; init; }
     public string? NextVersionId { get; init; }
     public string? NextUpdate { get; init; }
     public IReadOnlyList<string>? EquivalentId { get; init; }
@@ -1286,6 +1288,10 @@ well-known placeholder string (`{SCID}`) that stands in for the real SCID during
    output must add them; serializing them in ordinary did:webvh resolution output is the
    interoperability behavior shared by all six pinned DIF vector implementations (issue #136),
    rather than an overstated independent materialization MUST.
+   Resolution metadata exposes `scid` from the verified genesis entry and numeric `versionNumber`
+   from the selected validated entry (issue #137). Both are available without requesting the log,
+   and historical resolution reports the ordinal of the requested version. The DID URL dereferencer
+   carries the fields through when it returns a DID Document with content metadata.
 10. When `DidResolutionOptions.IncludeLog == true`, also surface the validated resolution scope as
    `Artifacts["did.jsonl"]` (UTF-8 JSONL) and `Artifacts["log.entries"]`
    (`IReadOnlyList<LogEntry>`). Latest resolution returns the complete fetched log after complete
