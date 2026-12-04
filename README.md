@@ -727,6 +727,13 @@ Console.WriteLine(metadata.VersionNumber);  // 1
 Console.WriteLine(metadata.Scid);  // "QmScid..."
 ```
 
+`Scid` is a did:webvh v1.0 metadata field. NetDid emits numeric `VersionNumber` as a non-normative
+DIF interoperability extension. Numbers are permitted by the current DID Resolution draft
+and excluded by DID Core 1.0 §7.3. Creation also returns both properties for genesis.
+[did:webvh v1.0](https://identity.foundation/didwebvh/v1.0/#read-resolve),
+[W3C DID Resolution](https://www.w3.org/TR/did-resolution/#metadata-structure),
+[DID Core 1.0](https://www.w3.org/TR/did-1.0/#metadata-structure)
+
 Resolution fetches the `did.jsonl` log over HTTPS, validates the hash chain and Data Integrity Proofs, and returns the latest DID Document. The resolved view materializes did:webvh's implicit `#files` (`relativeRef`) and `#whois` (`LinkedVerifiablePresentation`) services when absent; controller-defined relative or absolute service ids take precedence. For a root DID their default endpoints are `https://example.com/` and `https://example.com/whois.vp`; deployment-path DIDs place them beside `did.jsonl`, without a `.well-known` segment.
 
 `DefaultDidUrlDereferencer` uses those services for bare paths. It returns the constructed external URL as `text/uri-list` for the caller to retrieve; Core does not fetch or validate external resource bytes:
