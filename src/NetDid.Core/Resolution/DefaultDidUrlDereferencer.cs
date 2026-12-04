@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Web;
 using NetDid.Core.Model;
 using NetDid.Core.Parsing;
@@ -10,6 +11,8 @@ namespace NetDid.Core.Resolution;
 /// </summary>
 public sealed class DefaultDidUrlDereferencer : IDidUrlDereferencer
 {
+    private const string VersionNumberParameter = "versionNumber";
+
     private readonly IDidResolver _resolver;
 
     public DefaultDidUrlDereferencer(IDidResolver resolver)
@@ -23,14 +26,30 @@ public sealed class DefaultDidUrlDereferencer : IDidUrlDereferencer
             return DidUrlDereferencingResult.Error("invalidDidUrl");
 
         var accept = options?.Accept ?? DidContentTypes.JsonLd;
-        var queryParams = ParseQueryString(parsed.Query);
+        var queryParams = ParseQueryString(parsed.Query, out var duplicateVersionNumber);
+        var versionId = queryParams.GetValueOrDefault("versionId");
+        var versionTime = queryParams.GetValueOrDefault("versionTime");
+        int? versionNumber = null;
+        if (parsed.Did.Method == "webvh" && queryParams.TryGetValue(VersionNumberParameter, out var ordinal))
+        {
+            if (duplicateVersionNumber || versionId is not null || versionTime is not null
+                || ordinal.AsSpan().ContainsAnyExceptInRange('0', '9')
+                || !int.TryParse(ordinal, NumberStyles.None, CultureInfo.InvariantCulture, out var number)
+                || number <= 0)
+            {
+                return DidUrlDereferencingResult.Error("invalidOptions");
+            }
 
-        // Step 1: Resolve the base DID, passing through versionId/versionTime if present
+            versionNumber = number;
+        }
+
+        // Step 1: Resolve the base DID with the requested version selectors.
         var resolutionOptions = new DidResolutionOptions
         {
             Accept = accept,
-            VersionId = queryParams.GetValueOrDefault("versionId"),
-            VersionTime = queryParams.GetValueOrDefault("versionTime")
+            VersionId = versionId,
+            VersionTime = versionTime,
+            VersionNumber = versionNumber
         };
         var resolution = await _resolver.ResolveAsync(parsed.Did, resolutionOptions, ct);
         if (resolution.DidDocument is null)
@@ -263,8 +282,9 @@ public sealed class DefaultDidUrlDereferencer : IDidUrlDereferencer
         return DidUrlDereferencingResult.Success(filteredDoc, accept);
     }
 
-    private static Dictionary<string, string> ParseQueryString(string? query)
+    private static Dictionary<string, string> ParseQueryString(string? query, out bool duplicateVersionNumber)
     {
+        duplicateVersionNumber = false;
         if (string.IsNullOrEmpty(query))
             return new Dictionary<string, string>();
 
@@ -273,10 +293,10 @@ public sealed class DefaultDidUrlDereferencer : IDidUrlDereferencer
         foreach (var pair in pairs)
         {
             var parts = pair.Split('=', 2);
-            if (parts.Length == 2)
-                result[HttpUtility.UrlDecode(parts[0])] = HttpUtility.UrlDecode(parts[1]);
-            else if (parts.Length == 1)
-                result[HttpUtility.UrlDecode(parts[0])] = string.Empty;
+            var name = HttpUtility.UrlDecode(parts[0]);
+            if (name == VersionNumberParameter && result.ContainsKey(name))
+                duplicateVersionNumber = true;
+            result[name] = parts.Length == 2 ? HttpUtility.UrlDecode(parts[1]) : string.Empty;
         }
         return result;
     }

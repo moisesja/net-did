@@ -1259,6 +1259,16 @@ well-known placeholder string (`{SCID}`) that stands in for the real SCID during
 
 ### 7.6 Resolve
 
+For historical did:webvh resolution, `DidResolutionOptions.VersionNumber` selects a one-based
+log ordinal. The DID URL dereferencer passes a single `versionNumber` query value for did:webvh.
+It accepts positive ASCII decimal integers within the `Int32` range. An empty, malformed,
+nonpositive, or duplicate ordinal, or an ordinal combined with `versionId` or `versionTime`,
+returns `invalidOptions` before the log fetch. The existing `versionId` and `versionTime` rules
+apply when no ordinal is supplied. A well-formed ordinal beyond the log returns `notFound`.
+The ordinal selects an index whose one-based identity is authenticated by chain validation
+through that entry. The cache distinguishes each ordinal and the unversioned lookup.
+[did:webvh v1.0 resolution](https://identity.foundation/didwebvh/v1.0/#read-resolve)
+
 1. Validate the bare DID using the [did:webvh v1.0 identifier rules](https://identity.foundation/didwebvh/v1.0/#method-specific-identifier) and transform it to HTTPS (issue #139). The SCID must be a 46-character bare base58btc SHA-256 multihash with a 32-byte digest. Validate the raw DNS name and optional `%3A` or `%3a` port separator followed by 1–5 ASCII digits. After one percent-decoding pass, normalize the DNS host through .NET `IdnMapping` with STD3 naming rules, enforce DNS label and name length limits, and reject IP literals, localhost, and non-DNS URL authorities. The runtime’s IDNA compatibility mappings can differ from strict IDNA2008 character handling. Require the decimal port to be 1–65535. Validate and percent-decode each deployment path segment once, reject empty segments, dots, separators, and leading or trailing whitespace, then percent-encode the validated segment for the URL. NetDid also rejects decoded controls, ASCII spaces, and reserved delimiters such as `?`, `#`, and `%` in paths. The same mapper validates log, witness, and implicit resource URLs. Update applies this validation before signing when producing the parallel did:web document. Leave the requested DID text intact for log verification. If initial mapping rejects the identifier, return `invalidDid` before any fetch. Log the original encoded DID capped at 256 characters and a library-owned reason. Richer resolution error metadata is tracked in #123.
 2. Resolve the host and fetch `did.jsonl` via HTTP. The default transport vets every resolved address and pins the connection to a vetted public address so DNS rebinding cannot create a second, unchecked resolution. It rejects the entire answer set if any address is non-public, does not use a forward proxy, and does not follow redirects. A custom `IWebVhHttpClient` is responsible for enforcing an equivalent egress policy. Return `notFound` when the log is missing.
 3. Parse each JSON Lines entry sequentially.
@@ -1344,7 +1354,7 @@ well-known placeholder string (`{SCID}`) that stands in for the real SCID during
 10. When `DidResolutionOptions.IncludeLog == true`, also surface the validated resolution scope as
    `Artifacts["did.jsonl"]` (UTF-8 JSONL) and `Artifacts["log.entries"]`
    (`IReadOnlyList<LogEntry>`). Latest resolution returns the complete fetched log after complete
-   validation. A successfully selected historical `versionId`/`versionTime` resolution returns only
+   validation. A historical resolution selected by `versionId`, `versionTime`, or `versionNumber` returns only
    the exact raw and parsed prefix through the selected entry; later entries are not resolution
    evidence and MUST NOT be exposed in those artifacts.
 

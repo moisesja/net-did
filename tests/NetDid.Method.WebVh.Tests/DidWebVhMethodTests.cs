@@ -3968,4 +3968,145 @@ public class DidWebVhMethodTests
     }
 
     #endregion
+
+    #region Issue #159 — ordinal version selection
+
+    [Theory]
+    [InlineData("versionNumber=1")]
+    [InlineData("version%4Eumber=%31")]
+    public async Task Issue159_Dereference_SelectsHistoricalDocumentByOrdinal(string query)
+    {
+        var (method, _, did, entries) = await CreateIssue159HistoryAsync();
+        var dereferencer = new DefaultDidUrlDereferencer(method);
+
+        var historical = await dereferencer.DereferenceAsync($"{did}?{query}");
+        var latest = await dereferencer.DereferenceAsync(did);
+
+        historical.DereferencingMetadata.Error.Should().BeNull();
+        var older = historical.ContentStream.Should().BeOfType<DidDocument>().Subject;
+        older.AlsoKnownAs.Should().Equal(entries[0].State.AlsoKnownAs);
+        historical.ContentMetadata.Should().Contain("versionId", entries[0].VersionId)
+            .And.Contain("versionNumber", 1);
+        latest.ContentStream.Should().BeOfType<DidDocument>().Which.AlsoKnownAs
+            .Should().ContainSingle().Which.Should().Be("https://example.com/new");
+        latest.ContentMetadata.Should().Contain("versionNumber", 2);
+    }
+
+    [Theory]
+    [InlineData("versionNumber")]
+    [InlineData("versionNumber=")]
+    [InlineData("versionNumber=0")]
+    [InlineData("versionNumber=-1")]
+    [InlineData("versionNumber=%2B1")]
+    [InlineData("versionNumber=1%00")]
+    [InlineData("versionNumber=1.0")]
+    [InlineData("versionNumber=2147483648")]
+    [InlineData("versionNumber=1&versionNumber=1")]
+    [InlineData("versionNumber=1&version%4Eumber=2")]
+    [InlineData("versionNumber=1&versionId=")]
+    [InlineData("versionNumber=1&versionTime=2000-01-01T00:00:00Z")]
+    public async Task Issue159_Dereference_RejectsInvalidOrdinalOptionsBeforeResolve(string query)
+    {
+        var resolver = Substitute.For<IDidResolver>();
+        const string did = "did:webvh:example:example.com";
+        resolver.ResolveAsync(did, Arg.Any<DidResolutionOptions>(), Arg.Any<CancellationToken>())
+            .Returns(DidResolutionResult.NotFound(did));
+        var dereferencer = new DefaultDidUrlDereferencer(resolver);
+
+        var result = await dereferencer.DereferenceAsync($"{did}?{query}");
+
+        result.DereferencingMetadata.Error.Should().Be("invalidOptions");
+        await resolver.DidNotReceiveWithAnyArgs().ResolveAsync(default!, default, default);
+    }
+
+    [Fact]
+    public async Task Issue159_Dereference_ReportsMissingOrdinal()
+    {
+        var (method, _, did, _) = await CreateIssue159HistoryAsync();
+        var dereferencer = new DefaultDidUrlDereferencer(method);
+
+        var result = await dereferencer.DereferenceAsync($"{did}?versionNumber=3");
+
+        result.DereferencingMetadata.Error.Should().Be("notFound");
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task Issue159_Resolve_SelectsValidatedPrefixByOrdinal(int ordinal)
+    {
+        var (method, _, did, entries) = await CreateIssue159HistoryAsync();
+
+        var result = await method.ResolveAsync(did, new DidResolutionOptions { VersionNumber = ordinal, IncludeLog = true });
+
+        result.ResolutionMetadata.Error.Should().BeNull();
+        result.DocumentMetadata!.VersionNumber.Should().Be(ordinal);
+        result.DocumentMetadata.VersionId.Should().Be(entries[ordinal - 1].VersionId);
+        var selectedEntries = (IReadOnlyList<LogEntry>)result.Artifacts![DidWebVhArtifacts.LogEntries];
+        selectedEntries.Select(entry => entry.VersionId).Should().Equal(entries.Take(ordinal).Select(entry => entry.VersionId));
+    }
+
+    [Theory]
+    [InlineData(0, null, null)]
+    [InlineData(int.MinValue, null, null)]
+    [InlineData(1, "", null)]
+    [InlineData(1, null, "2026-01-01T00:00:00Z")]
+    public async Task Issue159_Resolve_RejectsInvalidOrdinalOptionsBeforeFetch(int ordinal, string? versionId, string? versionTime)
+    {
+        var httpClient = Substitute.For<IWebVhHttpClient>();
+        var method = new DidWebVhMethod(httpClient) { Clock = _clock };
+        var created = await method.CreateAsync(new DidWebVhCreateOptions
+        {
+            Domain = "example.com",
+            UpdateKey = CreateEd25519Signer()
+        });
+
+        var result = await method.ResolveAsync(created.Did.Value, new DidResolutionOptions
+        {
+            VersionNumber = ordinal,
+            VersionId = versionId,
+            VersionTime = versionTime
+        });
+
+        result.ResolutionMetadata.Error.Should().Be("invalidOptions");
+        await httpClient.DidNotReceiveWithAnyArgs().FetchDidLogAsync(default!, default);
+    }
+
+    [Fact]
+    public async Task Issue159_Resolve_RejectsInconsistentOrdinalInLog()
+    {
+        var (_, httpClient, did, entries) = await CreateIssue159HistoryAsync();
+        var logger = Substitute.For<ILogger<DidWebVhMethod>>();
+        var method = new DidWebVhMethod(httpClient, logger) { Clock = _clock };
+        var invalidEntry = entries[1] with { VersionId = "3" + entries[1].VersionId[1..] };
+        httpClient.SetLogResponse(DidUrlMapper.MapToLogUrl(did), LogEntrySerializer.ToJsonLines([entries[0], invalidEntry]));
+
+        var result = await method.ResolveAsync(did, new DidResolutionOptions { VersionNumber = 2 });
+
+        result.ResolutionMetadata.Error.Should().Be("invalidDidLog");
+        result.DidDocument.Should().BeNull();
+        logger.ReceivedCalls().SelectMany(call => call.GetArguments()).OfType<LogChainValidationException>()
+            .Should().ContainSingle().Which.Message.Should().Contain("Expected version 2, got 3");
+    }
+
+    private async Task<(DidWebVhMethod Method, MockWebVhHttpClient HttpClient, string Did,
+        IReadOnlyList<LogEntry> Entries)> CreateIssue159HistoryAsync()
+    {
+        var (method, httpClient) = CreateMethod();
+        var signer = CreateEd25519Signer();
+        var created = await method.CreateAsync(new DidWebVhCreateOptions { Domain = "example.com", UpdateKey = signer });
+        var did = created.Did.Value;
+        var updated = await method.UpdateAsync(did, new DidWebVhUpdateOptions
+        {
+            SigningKey = signer,
+            CurrentLogContent = Encoding.UTF8.GetBytes((string)created.Artifacts![DidWebVhArtifacts.DidJsonl]),
+            NewDocument = created.DidDocument with { AlsoKnownAs = ["https://example.com/new"] }
+        });
+        var log = Encoding.UTF8.GetBytes((string)updated.Artifacts![DidWebVhArtifacts.DidJsonl]);
+        httpClient.SetLogResponse(DidUrlMapper.MapToLogUrl(did), log);
+        return (method, httpClient, did, LogEntrySerializer.ParseJsonLines(log));
+    }
+
+    #endregion
+
 }

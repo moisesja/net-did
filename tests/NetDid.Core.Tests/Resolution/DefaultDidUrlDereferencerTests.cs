@@ -1369,4 +1369,24 @@ public class DefaultDidUrlDereferencerTests
         result.DereferencingMetadata.Error.Should().Be("invalidDidUrl");
         result.ContentStream.Should().BeNull();
     }
+
+    #region Issue #159 — method-specific option forwarding
+
+    [Fact]
+    public async Task Issue159_Dereference_DoesNotForwardOrdinalForOtherMethods()
+    {
+        const string did = "did:example:123";
+        var resolver = Substitute.For<IDidResolver>();
+        resolver.ResolveAsync(did, Arg.Any<DidResolutionOptions>(), Arg.Any<CancellationToken>())
+            .Returns(DidResolutionResult.NotFound(did));
+        var dereferencer = new DefaultDidUrlDereferencer(resolver);
+
+        var result = await dereferencer.DereferenceAsync($"{did}?versionNumber=0&versionNumber=1");
+
+        result.DereferencingMetadata.Error.Should().Be("notFound");
+        await resolver.Received(1).ResolveAsync(did, Arg.Is<DidResolutionOptions>(options => options.VersionNumber == null),
+            Arg.Any<CancellationToken>());
+    }
+
+    #endregion
 }

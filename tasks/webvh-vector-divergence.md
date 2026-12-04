@@ -2,7 +2,7 @@
 
 - Suite: `decentralized-identity/didwebvh-test-suite` @ `f792ce4568c8c3efb3b6a055a1c2ba963dc00c35`
 - Scenarios: 30 (13 happy-path, 17 negative)
-- Harness: `tools/NetDid.Tools.WebVhVectors` — replays the suite's committed artifacts through `DidWebVhMethod` offline via a file-backed `IWebVhHttpClient`.
+- Harness: `tools/NetDid.Tools.WebVhVectors` — replays the suite's committed artifacts through `DidWebVhMethod` offline via a file-backed `IWebVhHttpClient`. Ordinal targets use `DidResolutionOptions.VersionNumber`.
 
 Resolution recomputes the SCID and every entry hash (`LogChainValidator.cs:136-145`, `:194`), so a successful resolve of a foreign log is direct evidence that our hash encoding interoperates with that implementation — something our self-generated tests cannot establish.
 

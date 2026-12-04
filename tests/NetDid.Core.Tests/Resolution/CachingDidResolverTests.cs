@@ -124,4 +124,41 @@ public class CachingDidResolverTests
         result.DidDocument.Should().NotBeNull();
         await _inner.Received(1).ResolveAsync("did:key:z6Mk123", null, Arg.Any<CancellationToken>());
     }
+
+    #region Issue #159 — cache isolation
+
+    [Fact]
+    public async Task Issue159_ResolveAsync_KeepsOrdinalAndDefaultCachedResultsDistinct()
+    {
+        const string did = "did:webvh:example:example.com";
+        var doc = new DidDocument { Id = new Did(did) };
+        _inner.ResolveAsync(did, Arg.Any<DidResolutionOptions>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var options = call.Arg<DidResolutionOptions>();
+                if (options.VersionNumber is not null && options.VersionId is not null)
+                    return DidResolutionResult.InvalidOptions(did);
+                return new DidResolutionResult
+                {
+                    DidDocument = doc,
+                    DocumentMetadata = new DidDocumentMetadata { VersionNumber = options.VersionNumber ?? 3 },
+                    ResolutionMetadata = new DidResolutionMetadata()
+                };
+            });
+        var resolver = new CachingDidResolver(_inner, _cache);
+
+        var options = new DidResolutionOptions();
+        var first = options with { VersionNumber = 1 };
+        var second = options with { VersionNumber = 2 };
+        var invalid = first with { VersionId = "" };
+        (await resolver.ResolveAsync(did, first)).DocumentMetadata!.VersionNumber.Should().Be(1);
+        (await resolver.ResolveAsync(did, second)).DocumentMetadata!.VersionNumber.Should().Be(2);
+        (await resolver.ResolveAsync(did, options)).DocumentMetadata!.VersionNumber.Should().Be(3);
+        (await resolver.ResolveAsync(did, invalid)).ResolutionMetadata.Error.Should().Be("invalidOptions");
+        (await resolver.ResolveAsync(did, first)).DocumentMetadata!.VersionNumber.Should().Be(1);
+
+        await _inner.Received(4).ResolveAsync(did, Arg.Any<DidResolutionOptions>(), Arg.Any<CancellationToken>());
+    }
+
+    #endregion
 }

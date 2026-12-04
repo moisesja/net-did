@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace NetDid.Core.Model;
 
 public record DidResolutionOptions
@@ -12,6 +14,10 @@ public record DidResolutionOptions
     public string? VersionId { get; init; }
     public string? VersionTime { get; init; }
 
+    /// <summary>A positive did:webvh log-entry ordinal. Supply it without <see cref="VersionId"/>
+    /// or <see cref="VersionTime"/>.</summary>
+    public int? VersionNumber { get; init; }
+
     /// <summary>
     /// When <c>true</c>, methods that maintain a history (e.g. did:webvh) populate
     /// <see cref="DidResolutionResult.Artifacts"/> with the validated history used for the
@@ -24,5 +30,13 @@ public record DidResolutionOptions
     /// Returns a deterministic string for cache key discrimination.
     /// </summary>
     public string GetCacheDiscriminator()
-        => $"{Accept}|{VersionId}|{VersionTime}|{IncludeLog}";
+    {
+        var discriminator = $"{Accept}|{VersionId}|{VersionTime}|{IncludeLog}";
+        if (VersionNumber is not { } versionNumber)
+            return discriminator;
+
+        // An empty competing selector is invalid with an ordinal, just like a nonempty one.
+        var hasOtherSelector = VersionId is not null || VersionTime is not null;
+        return $"{discriminator}|{hasOtherSelector}|{versionNumber.ToString(CultureInfo.InvariantCulture)}";
+    }
 }

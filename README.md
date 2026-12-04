@@ -785,6 +785,13 @@ separator. Create and Update validate the location before signing. An already pu
 fails the new rules requires a newly created conforming DID because the log and SCID bind the
 original location. Richer resolution error details are tracked in #123.
 
+To resolve a did:webvh document at log entry 2, dereference its DID URL with `?versionNumber=2`
+or pass `new DidResolutionOptions { VersionNumber = 2 }` to `ResolveAsync`. The resolver
+validates the log through that entry. Supply a positive decimal integer within the `Int32`
+range. A malformed, empty, repeated, or combined ordinal selector returns `invalidOptions`.
+A valid ordinal beyond the log returns `notFound`. Use the ordinal on its own, without
+`versionId` or `versionTime`. [did:webvh v1.0 resolution](https://identity.foundation/didwebvh/v1.0/#read-resolve)
+
 Resolution enforces did:webvh's per-entry SCID identity: the SCID segment of every validated entry's `state.id` must match the DID's SCID (only host/path may differ under portability). A signed log whose genesis or an intermediate entry claims a foreign SCID, or omits `state.id`, is rejected as `invalidDidLog`; historical resolution validates only the prefix through the selected version.
 
 Verification work per entry is bounded by a controller-proof limit (default 8). Witness validation builds one resolution-local index and crypto ledger, validates each repeated effective policy object once, uses indexed signer membership and monotonic coverage cursors, and materializes only the selected `previousProof` closure rather than rescanning its entire version bucket. Cancellation is observed between the bounded JSON/JCS operations and throughout library-owned collection loops. The witness-verification limit (default 1024) is shared across the requested-prefix and deactivation-tail passes of one resolution; `previousProof` dependencies are charged for every actual pipeline verification. Direct consumers configure both limits with `new DidWebVhMethod(client, logger: null, maxControllerProofsPerEntry: 16, maxWitnessProofVerifications: 2048)`; DI consumers use `builder.AddDidWebVh(httpClientOptions: null, maxControllerProofsPerEntry: 16, maxWitnessProofVerifications: 2048)`. Existing constructor and registration signatures remain source- and binary-compatible and retain the default witness budget. Raising either limit increases attacker-controlled canonicalization or signature work. With `DidResolutionOptions.IncludeLog`, latest resolution exposes the fully validated log, while historical resolution exposes only the validated prefix through the selected version.

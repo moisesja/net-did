@@ -82,9 +82,9 @@ public static class Replay
     /// Resolves a committed <c>did.jsonl</c>, optionally at a historical version.
     /// </summary>
     /// <param name="vectorDir">Directory holding <c>did.jsonl</c> (and any <c>did-witness.json</c>).</param>
-    /// <param name="did">The DID to resolve, taken from the log's own genesis <c>state.id</c>.</param>
-    /// <param name="versionId">Historical target, or null for the latest version.</param>
-    public static async Task<ReplayOutcome> ResolveAsync(string vectorDir, string did, string? versionId)
+    /// <param name="did">The DID to resolve, taken from the target entry's <c>state.id</c>.</param>
+    /// <param name="versionNumber">Historical entry ordinal, or null for the latest entry.</param>
+    public static async Task<ReplayOutcome> ResolveAsync(string vectorDir, string did, int? versionNumber)
     {
         var logger = new CapturingLogger();
         var client = new FileWebVhHttpClient(vectorDir);
@@ -95,7 +95,7 @@ public static class Replay
         {
             result = await method.ResolveAsync(did, new DidResolutionOptions
             {
-                VersionId = versionId,
+                VersionNumber = versionNumber,
                 IncludeLog = true,
             }).ConfigureAwait(false);
         }
@@ -211,24 +211,6 @@ public static class Replay
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
             return JsonNode.Parse(line)?["parameters"]?["scid"]?.GetValue<string>();
-        }
-        return null;
-    }
-
-    /// <summary>
-    /// Maps a script's <c>versionNumber: N</c> to the log's Nth <c>versionId</c>. The suite resolves
-    /// historical versions by ordinal, which
-    /// <see cref="DidResolutionOptions"/> has no member for — it exposes only versionId and
-    /// versionTime. That gap is itself reported; this bridges it so the comparison can still run.
-    /// </summary>
-    public static string? VersionIdForNumber(string logPath, int versionNumber)
-    {
-        var seen = 0;
-        foreach (var line in File.ReadLines(logPath))
-        {
-            if (string.IsNullOrWhiteSpace(line)) continue;
-            if (++seen == versionNumber)
-                return JsonNode.Parse(line)?["versionId"]?.GetValue<string>();
         }
         return null;
     }

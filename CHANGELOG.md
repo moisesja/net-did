@@ -56,6 +56,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   witness threshold use decimal strings. Historical responses use the selected prefix, while
   did:webvh v1.0 describes `watchers` and `witness` at the last valid entry. The portability flag
   reports controller policy and does not add relocation support.
+- **did:webvh ordinal selection** (issue #159). Use `DidResolutionOptions.VersionNumber` or
+  `?versionNumber=N` to resolve the authenticated log entry at a positive ordinal. Malformed or
+  combined ordinal selectors return `invalidOptions`. A requested ordinal beyond the log returns
+  `notFound`.
+  The cache keeps each ordinal separate from other versions and the unversioned lookup.
 
 ### Fixed
 

@@ -19,7 +19,8 @@ public static class Report
                       $"({scenarios.Count(s => !s.Script.Negative)} happy-path, " +
                       $"{scenarios.Count(s => s.Script.Negative)} negative)");
         sb.AppendLine("- Harness: `tools/NetDid.Tools.WebVhVectors` — replays the suite's committed " +
-                      "artifacts through `DidWebVhMethod` offline via a file-backed `IWebVhHttpClient`.");
+                      "artifacts through `DidWebVhMethod` offline via a file-backed `IWebVhHttpClient`. " +
+                      "Ordinal targets use `DidResolutionOptions.VersionNumber`.");
         sb.AppendLine();
         sb.AppendLine("Resolution recomputes the SCID and every entry hash " +
                       "(`LogChainValidator.cs:136-145`, `:194`), so a successful resolve of a foreign " +

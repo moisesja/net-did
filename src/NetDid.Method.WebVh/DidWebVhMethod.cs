@@ -283,6 +283,12 @@ public sealed class DidWebVhMethod : DidMethodBase
                 return DidResolutionResult.InvalidDid(did);
             }
 
+            if (options?.VersionNumber is { } versionNumber
+                && (versionNumber <= 0 || options.VersionId is not null || options.VersionTime is not null))
+            {
+                return DidResolutionResult.InvalidOptions(did);
+            }
+
             _logger.LogDebug("Resolving {Did} from {Url}", did, logUrl);
 
             // Fetch the log
@@ -1273,6 +1279,11 @@ public sealed class DidWebVhMethod : DidMethodBase
     {
         if (options is null)
             return entries.Count - 1; // Latest entry
+
+        // Chain validation requires contiguous ordinals starting at one. It authenticates the
+        // prefix through this position before resolution returns the selected entry.
+        if (options.VersionNumber is { } versionNumber)
+            return versionNumber > 0 && versionNumber <= entries.Count ? versionNumber - 1 : -1;
 
         // VersionId filtering
         if (options.VersionId is not null)

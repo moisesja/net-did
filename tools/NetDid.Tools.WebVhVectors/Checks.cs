@@ -82,11 +82,7 @@ public static class Checks
                     var did = Replay.ReadDidFromLog(logPath, versionNumber);
                     if (did is null) continue;
 
-                    var versionId = versionNumber is { } n
-                        ? Replay.VersionIdForNumber(logPath, n)
-                        : null;
-
-                    var outcome = await Replay.ResolveAsync(vectorDir, did, versionId).ConfigureAwait(false);
+                    var outcome = await Replay.ResolveAsync(vectorDir, did, versionNumber).ConfigureAwait(false);
 
                     if (outcome.Error is not null)
                     {
