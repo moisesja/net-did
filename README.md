@@ -734,6 +734,15 @@ and excluded by DID Core 1.0 §7.3. Creation also returns both properties for ge
 [W3C DID Resolution](https://www.w3.org/TR/did-resolution/#metadata-structure),
 [DID Core 1.0](https://www.w3.org/TR/did-1.0/#metadata-structure)
 
+Resolution and full-document dereferencing also return `watchers`, `ttl`, `witness`, and
+`portable` for the selected, verified version. With no settings, the fields contain `[]`,
+`"3600"`, `{}`, and `false`, respectively. An active witness policy contains a decimal-string
+`threshold` and a `witnesses` array of objects with an `id`. The TTL string is the controller's
+cache guidance. The portability flag describes the log policy. NetDid does not implement relocation.
+Create reports the authored genesis identity and timestamps, since witness proofs may be published later.
+NetDid uses the selected version on historical queries, while the method specification describes
+`watchers` and `witness` at the last valid log entry. [did:webvh v1.0 metadata](https://identity.foundation/didwebvh/v1.0/#read-resolve)
+
 Resolution fetches the `did.jsonl` log over HTTPS, validates the hash chain and Data Integrity Proofs, and returns the latest DID Document. The resolved view materializes did:webvh's implicit `#files` (`relativeRef`) and `#whois` (`LinkedVerifiablePresentation`) services when absent; controller-defined relative or absolute service ids take precedence. For a root DID their default endpoints are `https://example.com/` and `https://example.com/whois.vp`; deployment-path DIDs place them beside `did.jsonl`, without a `.well-known` segment.
 
 `DefaultDidUrlDereferencer` uses those services for bare paths. It returns the constructed external URL as `text/uri-list` for the caller to retrieve; Core does not fetch or validate external resource bytes:

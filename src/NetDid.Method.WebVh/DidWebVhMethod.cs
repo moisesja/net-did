@@ -523,7 +523,14 @@ public sealed class DidWebVhMethod : DidMethodBase
                     VersionTime = targetEntry.VersionTime,
                     Scid = scid,
                     VersionNumber = targetEntry.VersionNumber,
-                    Deactivated = deactivatedForMetadata ? true : null
+                    Deactivated = deactivatedForMetadata ? true : null,
+                    // The selected prefix has passed chain and witness validation.
+                    Watchers = effectiveParams.Watchers is { Count: > 0 } watchers
+                        ? Array.AsReadOnly(watchers.ToArray())
+                        : Array.Empty<string>(),
+                    Ttl = (effectiveParams.Ttl ?? 3600).ToString(CultureInfo.InvariantCulture),
+                    Portable = effectiveParams.Portable ?? false,
+                    Witness = ProjectWitnessMetadata(effectiveParams.Witness)
                 },
                 Artifacts = artifacts
             };
@@ -607,6 +614,8 @@ public sealed class DidWebVhMethod : DidMethodBase
         // to different stages of the operation.
         var newParams = BuildUpdateParameters(updateOptions.ParameterUpdates);
 
+        if (newParams.Ttl is < 0)
+            throw new ArgumentOutOfRangeException(nameof(options), "did:webvh TTL must be non-negative.");
         if (newParams.UpdateKeys is { } declaredUpdateKeys)
             LogChainValidator.ValidateUpdateKeys(declaredUpdateKeys, entries.Count + 1);
         if (newParams.Watchers is { } declaredWatchers)
@@ -1062,6 +1071,19 @@ public sealed class DidWebVhMethod : DidMethodBase
             Watchers = options.Watchers?.ToArray(),
             Deactivated = false,
             Witness = witness
+        };
+    }
+
+    private static DidWebVhWitnessMetadata ProjectWitnessMetadata(WitnessConfig? policy)
+    {
+        if (policy is null || policy.IsDisabled)
+            return new DidWebVhWitnessMetadata();
+
+        return new DidWebVhWitnessMetadata
+        {
+            Threshold = policy.Threshold.ToString(CultureInfo.InvariantCulture),
+            Witnesses = policy.Witnesses!.Select(witness => new DidWebVhWitnessMetadata.Entry(witness.Id))
+                .ToList().AsReadOnly()
         };
     }
 

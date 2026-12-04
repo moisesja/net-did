@@ -127,6 +127,7 @@ internal sealed class LogChainValidator
                 $"Genesis entry version must be 1, got {genesis.VersionNumber}.");
 
         ValidateWitnessPolicy(genesis.Parameters.Witness, 1);
+        ValidateTtl(genesis.Parameters.Ttl, 1);
         if (genesis.Parameters.Watchers is { } genesisWatchers)
             ValidateWatchers(genesisWatchers, 1);
 
@@ -191,6 +192,9 @@ internal sealed class LogChainValidator
 
         ValidateVersionTime(previous.VersionTime, current.VersionTime, expectedVersion);
         ValidateWitnessPolicy(current.Parameters.Witness, expectedVersion);
+        ValidateTtl(current.Parameters.Ttl, expectedVersion);
+        if (current.Parameters.Portable == true)
+            throw new LogChainValidationException(expectedVersion, "Only genesis can set portable to true.");
         if (current.Parameters.Watchers is { } currentWatchers)
             ValidateWatchers(currentWatchers, expectedVersion);
 
@@ -431,6 +435,12 @@ internal sealed class LogChainValidator
                     $"updateKeys at version {version} contains a value that is not a valid " +
                     "Ed25519 Multikey.");
         }
+    }
+
+    private static void ValidateTtl(int? ttl, int version)
+    {
+        if (ttl is < 0)
+            throw new LogChainValidationException(version, "did:webvh TTL must be non-negative.");
     }
 
     /// <summary>Validates watcher endpoints as absolute HTTP(S) URLs.</summary>

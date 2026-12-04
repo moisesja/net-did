@@ -51,9 +51,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   numeric `versionNumber`, a DIF interoperability extension beyond did:webvh v1.0 metadata. The
   current DID Resolution draft permits numbers, while DID Core 1.0 §7.3 excluded them. Both properties
   are populated at creation and on resolution, including historical resolution.
+- **Effective did:webvh metadata** (issue #158). Resolution and full-document dereferencing expose
+  the verified selected version's watcher list, TTL, witness policy, and portability flag. TTL and
+  witness threshold use decimal strings. Historical responses use the selected prefix, while
+  did:webvh v1.0 describes `watchers` and `witness` at the last valid entry. The portability flag
+  reports controller policy and does not add relocation support.
 
 ### Fixed
 
+- **did:webvh parameter validation** (issue #158). Resolve, Update, and Deactivate reject supplied
+  histories containing negative TTL parameters or `portable: true` after genesis. Update also
+  rejects a negative TTL option before signing.
 - **Behavior change: did:webvh genesis timestamp** (issue #138). Create and successful
   resolution of genesis return `updated` equal to `created`, following the
   [did:webvh v1.0 example](https://identity.foundation/didwebvh/v1.0/#read-resolve).

@@ -4,6 +4,7 @@ using DataProofsDotnet.DataIntegrity;
 using AwesomeAssertions;
 using NetCrypto;
 using NetDid.Core.Model;
+using NetDid.Core.Resolution;
 using NetDid.Method.WebVh.Model;
 using Xunit;
 
@@ -570,6 +571,108 @@ public class Issue135WitnessInteropTests
         });
 
         await act.Should().ThrowAsync<ArgumentException>();
+    }
+
+    #endregion
+
+    #region Issue #158 — resolved witness metadata
+
+    [Theory]
+    [InlineData(true, "2")]
+    [InlineData(false, "1")]
+    public async Task Issue158_WitnessMetadata_ReportsTheSelectedVerifiedPolicy(bool historical, string threshold)
+    {
+        var (did, log, witness) = SuiteFixture("issue135-witness-update-ts");
+        var entries = LogEntrySerializer.ParseJsonLines(log);
+        var expectedWitnesses = entries[historical ? 0 : 1].Parameters.Witness!.Witnesses!.Select(entry => entry.Id);
+        var http = new MockWebVhHttpClient();
+        http.SetLogResponse(DidUrlMapper.MapToLogUrl(did), log);
+        http.SetWitnessResponse(DidUrlMapper.MapToWitnessUrl(did), witness);
+        var method = new DidWebVhMethod(http);
+        var versionId = historical ? entries[0].VersionId : null;
+        var didUrl = historical ? $"{did}?versionId={versionId}" : did;
+
+        var result = await method.ResolveAsync(did, new DidResolutionOptions { VersionId = versionId });
+        var dereferenced = await new DefaultDidUrlDereferencer(method).DereferenceAsync(didUrl);
+
+        result.ResolutionMetadata.Error.Should().BeNull();
+        dereferenced.DereferencingMetadata.Error.Should().BeNull();
+        var metadata = result.DocumentMetadata!;
+        metadata.Witness!.Threshold.Should().Be(threshold);
+        metadata.Witness.Witnesses!.Select(entry => entry.Id).Should().Equal(expectedWitnesses);
+        var resultProperties = metadata.ToPropertyDictionary();
+        var witnessProperties = resultProperties["witness"].Should()
+            .BeAssignableTo<IReadOnlyDictionary<string, object>>().Which;
+        witnessProperties.Should().Contain("threshold", threshold);
+        dereferenced.ContentMetadata!["witness"].Should().BeEquivalentTo(witnessProperties);
+
+        var json = JsonSerializer.SerializeToElement(metadata, new JsonSerializerOptions
+        {
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+        });
+        var witnessJson = json.GetProperty("witness");
+        witnessJson.GetProperty("threshold").GetString().Should().Be(threshold);
+        witnessJson.GetProperty("witnesses").EnumerateArray()
+            .Select(entry => entry.GetProperty("id").GetString()).Should().Equal(expectedWitnesses);
+        JsonElement.DeepEquals(JsonSerializer.SerializeToElement(witnessProperties), witnessJson).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Issue158_WitnessMetadata_ClearsOnlyAfterVerifiedUpdate()
+    {
+        var http = new MockWebVhHttpClient();
+        var method = new DidWebVhMethod(http)
+        {
+            Clock = new AutoAdvanceTimeProvider(new DateTimeOffset(2026, 8, 22, 12, 0, 0, TimeSpan.Zero))
+        };
+        var controller = CreateSigner();
+        var witness = CreateSigner();
+        var created = await method.CreateAsync(new DidWebVhCreateOptions
+        {
+            Domain = "example.com",
+            UpdateKey = controller,
+            WitnessDids = [$"did:key:{witness.MultibasePublicKey}"],
+            WitnessThreshold = 1
+        });
+        var did = created.Did.Value;
+        var inherited = await method.UpdateAsync(did, new DidWebVhUpdateOptions
+        {
+            CurrentLogContent = Encoding.UTF8.GetBytes((string)created.Artifacts![DidWebVhArtifacts.DidJsonl]),
+            SigningKey = controller
+        });
+        var updated = await method.UpdateAsync(did, new DidWebVhUpdateOptions
+        {
+            CurrentLogContent = Encoding.UTF8.GetBytes((string)inherited.Artifacts![DidWebVhArtifacts.DidJsonl]),
+            SigningKey = controller,
+            ParameterUpdates = new DidWebVhParameterUpdates { Witness = new WitnessConfig() }
+        });
+        var log = Encoding.UTF8.GetBytes((string)updated.Artifacts![DidWebVhArtifacts.DidJsonl]);
+        var entries = LogEntrySerializer.ParseJsonLines(log);
+        var inheritedProof = await SignVersionAsync(entries[1].VersionId, witness);
+        var clearedProof = await SignVersionAsync(entries[2].VersionId, witness);
+        var witnessUrl = DidUrlMapper.MapToWitnessUrl(did);
+        http.SetLogResponse(DidUrlMapper.MapToLogUrl(did), log);
+        http.SetWitnessResponse(witnessUrl, WitnessValidator.SerializeWitnessFile(new WitnessFile
+        {
+            Entries = [new WitnessProofEntry { VersionId = entries[1].VersionId, Proofs = [inheritedProof] }]
+        }));
+
+        var unverified = await method.ResolveAsync(did);
+        var historical = await method.ResolveAsync(did, new DidResolutionOptions { VersionId = entries[1].VersionId });
+        http.SetWitnessResponse(witnessUrl, WitnessValidator.SerializeWitnessFile(new WitnessFile
+        {
+            Entries = [new WitnessProofEntry { VersionId = entries[2].VersionId, Proofs = [clearedProof] }]
+        }));
+        var verified = await method.ResolveAsync(did);
+
+        unverified.ResolutionMetadata.Error.Should().Be("witnessValidationFailed");
+        unverified.DocumentMetadata.Should().BeNull();
+        historical.ResolutionMetadata.Error.Should().BeNull();
+        historical.DocumentMetadata!.ToPropertyDictionary()["witness"].Should()
+            .BeAssignableTo<IReadOnlyDictionary<string, object>>().Which.Should().Contain("threshold", "1");
+        verified.ResolutionMetadata.Error.Should().BeNull();
+        verified.DocumentMetadata!.ToPropertyDictionary()["witness"].Should()
+            .BeAssignableTo<IReadOnlyDictionary<string, object>>().Which.Should().BeEmpty();
     }
 
     #endregion

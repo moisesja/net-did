@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging;
 using NetDid.Core.Model;
@@ -149,6 +150,10 @@ public static class Replay
             if (m.VersionId is not null) meta["versionId"] = m.VersionId;
             if (m.Scid is not null) meta["scid"] = m.Scid;
             if (m.VersionNumber is { } versionNumber) meta["versionNumber"] = versionNumber;
+            if (m.Watchers is not null) meta["watchers"] = JsonSerializer.SerializeToNode(m.Watchers);
+            if (m.Ttl is not null) meta["ttl"] = m.Ttl;
+            if (m.Portable is { } portable) meta["portable"] = portable;
+            if (m.Witness is not null) meta["witness"] = JsonSerializer.SerializeToNode(m.Witness);
             if (m.Created is { } created) meta["created"] = Iso(created);
             if (m.Updated is { } updated) meta["updated"] = Iso(updated);
             if (m.VersionTime is { } versionTime) meta["versionTime"] = Iso(versionTime);

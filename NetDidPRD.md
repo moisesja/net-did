@@ -1297,12 +1297,31 @@ well-known placeholder string (`{SCID}`) that stands in for the real SCID during
    non-normative interoperability extension emitted by five of the six pinned DIF reference
    implementations (issue #137). [The current DID Resolution draft](https://www.w3.org/TR/did-resolution/#metadata-structure)
    permits numbers, and [DID Core 1.0 §7.3](https://www.w3.org/TR/did-1.0/#metadata-structure)
-   excludes them. The specified `ttl` representation remains an unsigned decimal string if
-   supported. Creation returns the same SCID and ordinal `1` for its genesis entry. Resolution
+   excludes them. Creation returns the same SCID and ordinal `1` for its genesis entry. Resolution
    uses the selected validated entry, including for historical or deactivated DIDs, without
    requiring the caller to request the log. Full-document dereferencing carries both fields into
    content metadata. Unset method-specific properties are omitted from JSON and the metadata
    dictionary. Existing common properties retain their existing null serialization behavior.
+   did:webvh resolution and full-document dereferencing include effective `watchers`, `ttl`,
+   `witness`, and `portable` from the selected, verified prefix (issue #158). A new watcher
+   array replaces the previous array, including an explicit empty array. Absent settings report
+   `[]` watchers, `"3600"` for the TTL, `{}` for witnessing, and `false` for portability. TTL
+   and the active witness threshold are invariant decimal strings in metadata. The active witness
+   object contains `threshold` and `witnesses` entries with `id` values. `portable` reports the
+   verified controller setting. Portability operations such as domain relocation remain unsupported.
+   Only genesis may set `portable: true`. Resolve, Update, and Deactivate reject supplied histories
+   that violate this rule or contain a negative TTL. Update also rejects a negative TTL option before
+   signing. A TTL of `"0"` conveys the controller's no-cache guidance. NetDid's cache policy is
+   configured independently. These four fields describe verified resolution state. Create can author
+   a witness policy whose proofs will be published later, so its metadata remains limited to the
+   authored genesis identity and timestamps.
+
+   For historical queries, this metadata describes the requested verified version. The literal
+   did:webvh v1.0 metadata text describes `watchers` and `witness` at the last valid log entry.
+   NetDid uses the requested prefix for those fields so that a historical resolution makes no
+   assertion about an authentication or watcher policy from later history. Signed log parameters
+   keep their original representation. [did:webvh v1.0 Read (Resolve)](https://identity.foundation/didwebvh/v1.0/#read-resolve)
+
    Resolution uses the genesis timestamp for `created` and the selected validated entry's
    timestamp for `updated` (issue #138). Create and resolution of genesis report the same
    value for both fields, following the

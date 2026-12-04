@@ -130,4 +130,18 @@ public class Issue117MetadataCanonicalTimestampTests
         json.GetProperty(nameof(DidDocumentMetadata.Updated)).ValueKind.Should().Be(JsonValueKind.Null);
         properties.Should().BeEmpty();
     }
+
+    [Fact]
+    public void Issue158_UnsetWebVhMethodMetadata_IsOmittedFromBothProjections()
+    {
+        var metadata = new DidDocumentMetadata();
+        var json = JsonSerializer.SerializeToElement(metadata);
+        var properties = metadata.ToPropertyDictionary();
+
+        foreach (var name in new[] { "watchers", "ttl", "portable", "witness" })
+        {
+            json.TryGetProperty(name, out _).Should().BeFalse();
+            properties.Should().NotContainKey(name);
+        }
+    }
 }
