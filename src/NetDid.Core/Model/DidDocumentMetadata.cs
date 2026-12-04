@@ -36,6 +36,20 @@ public sealed record DidDocumentMetadata
     [JsonConverter(typeof(FractionalUtcDateTimeOffsetJsonConverter))]
     public DateTimeOffset? VersionTime { get; init; }
 
+    // Omit unset method-specific properties without changing existing common metadata serialization.
+
+    /// <summary>The self-certifying identifier of a created or resolved did:webvh DID.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Scid { get; init; }
+
+    /// <summary>
+    /// The one-based ordinal of the did:webvh log entry. This non-normative metadata extension
+    /// uses a number for compatibility with DIF test vectors. The current DID Resolution draft
+    /// permits numbers in metadata, while DID Core 1.0 §7.3 excludes them.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? VersionNumber { get; init; }
+
     public string? NextVersionId { get; init; }
     public string? NextUpdate { get; init; }
     public IReadOnlyList<string>? EquivalentId { get; init; }
@@ -58,6 +72,8 @@ public sealed record DidDocumentMetadata
         if (VersionId is not null) dict["versionId"] = VersionId;
         if (VersionTime.HasValue)
             dict["versionTime"] = FractionalUtcDateTimeOffsetJsonConverter.Format(VersionTime.Value);
+        if (Scid is not null) dict["scid"] = Scid;
+        if (VersionNumber.HasValue) dict["versionNumber"] = VersionNumber.Value;
         if (NextVersionId is not null) dict["nextVersionId"] = NextVersionId;
         if (NextUpdate is not null) dict["nextUpdate"] = NextUpdate;
         if (EquivalentId is not null) dict["equivalentId"] = EquivalentId;

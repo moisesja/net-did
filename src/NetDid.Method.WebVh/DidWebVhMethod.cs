@@ -250,7 +250,9 @@ public sealed class DidWebVhMethod : DidMethodBase
             {
                 Created = finalEntry.VersionTime,
                 VersionId = finalEntry.VersionId,
-                VersionTime = finalEntry.VersionTime
+                VersionTime = finalEntry.VersionTime,
+                Scid = scid,
+                VersionNumber = finalEntry.VersionNumber
             },
             Artifacts = artifacts
         };
@@ -331,7 +333,8 @@ public sealed class DidWebVhMethod : DidMethodBase
             // has already been proven equal to the recomputed genesis hash by chain validation,
             // so this comparison rejects a self-consistent-but-unrelated genesis served for the
             // requested DID — the impersonation that defeats self-certification. See issue #82.
-            if (DidUrlMapper.ExtractScid(did) != entries[0].Parameters.Scid)
+            var scid = entries[0].Parameters.Scid;
+            if (DidUrlMapper.ExtractScid(did) != scid)
             {
                 return new DidResolutionResult
                 {
@@ -500,6 +503,8 @@ public sealed class DidWebVhMethod : DidMethodBase
                     Updated = targetIndex > 0 ? targetEntry.VersionTime : null,
                     VersionId = targetEntry.VersionId,
                     VersionTime = targetEntry.VersionTime,
+                    Scid = scid,
+                    VersionNumber = targetEntry.VersionNumber,
                     Deactivated = deactivatedForMetadata ? true : null
                 },
                 Artifacts = artifacts

@@ -8,6 +8,7 @@ using NetDid.Core;
 using NetCrypto;
 using NetDid.Core.Exceptions;
 using NetDid.Core.Model;
+using NetDid.Core.Resolution;
 using NetDid.Method.WebVh;
 using NetDid.Method.WebVh.Model;
 
@@ -3529,4 +3530,121 @@ public class DidWebVhMethodTests
             service.Id == "#files" && service.Type == "CustomFiles");
         resolved.DidDocument.Service.Should().ContainSingle(service => service.Id == "#whois");
     }
+
+    #region Issue #137 — did:webvh document metadata
+
+    [Theory]
+    [InlineData(null, 2)]
+    [InlineData(nameof(DidResolutionOptions.VersionId), 1)]
+    [InlineData(nameof(DidResolutionOptions.VersionTime), 1)]
+    public async Task Issue137_Resolve_ReportsScidAndSelectedVersionNumber(
+        string? selector, int expectedVersionNumber)
+    {
+        var (method, httpClient) = CreateMethod();
+        var signer = CreateEd25519Signer();
+        var created = await method.CreateAsync(new DidWebVhCreateOptions
+        {
+            Domain = "example.com",
+            UpdateKey = signer
+        });
+        var did = created.Did.Value;
+        var updated = await method.UpdateAsync(did, new DidWebVhUpdateOptions
+        {
+            CurrentLogContent = Encoding.UTF8.GetBytes((string)created.Artifacts![DidWebVhArtifacts.DidJsonl]),
+            SigningKey = signer
+        });
+        httpClient.SetLogResponse(DidUrlMapper.MapToLogUrl(did),
+            Encoding.UTF8.GetBytes((string)updated.Artifacts![DidWebVhArtifacts.DidJsonl]));
+        var options = selector switch
+        {
+            nameof(DidResolutionOptions.VersionId) => new DidResolutionOptions
+            {
+                VersionId = created.Metadata!.VersionId
+            },
+            nameof(DidResolutionOptions.VersionTime) => new DidResolutionOptions
+            {
+                VersionTime = WebVhTimestamp.Format(created.Metadata!.VersionTime!.Value)
+            },
+            _ => null
+        };
+
+        var resolved = await method.ResolveAsync(did, options);
+
+        resolved.ResolutionMetadata.Error.Should().BeNull();
+        resolved.Artifacts.Should().BeNull();
+        var expectedScid = did.Split(':')[2];
+        var metadata = resolved.DocumentMetadata!;
+        var properties = metadata.ToPropertyDictionary();
+        properties.Should().ContainKeys("scid", "versionNumber");
+        properties.Should().Contain("scid", expectedScid)
+            .And.Contain("versionNumber", expectedVersionNumber);
+        var json = JsonSerializer.SerializeToElement(metadata, new JsonSerializerOptions
+        {
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+        });
+        json.GetProperty("scid").GetString().Should().Be(expectedScid);
+        json.GetProperty("versionNumber").GetInt32().Should().Be(expectedVersionNumber);
+    }
+
+    [Theory]
+    [InlineData(false, 2)]
+    [InlineData(true, 1)]
+    public async Task Issue137_Resolve_DeactivatedDidReportsSelectedVersionMetadata(
+        bool historical, int expectedVersionNumber)
+    {
+        var (method, httpClient) = CreateMethod();
+        var signer = CreateEd25519Signer();
+        var created = await method.CreateAsync(new DidWebVhCreateOptions
+        {
+            Domain = "example.com",
+            UpdateKey = signer
+        });
+        var did = created.Did.Value;
+        var deactivated = await method.DeactivateAsync(did, new DidWebVhDeactivateOptions
+        {
+            CurrentLogContent = Encoding.UTF8.GetBytes((string)created.Artifacts![DidWebVhArtifacts.DidJsonl]),
+            SigningKey = signer
+        });
+        httpClient.SetLogResponse(DidUrlMapper.MapToLogUrl(did),
+            Encoding.UTF8.GetBytes((string)deactivated.Artifacts![DidWebVhArtifacts.DidJsonl]));
+        var options = historical ? new DidResolutionOptions { VersionId = created.Metadata!.VersionId } : null;
+
+        var resolved = await method.ResolveAsync(did, options);
+
+        resolved.ResolutionMetadata.Error.Should().BeNull();
+        if (historical)
+            resolved.DidDocument!.Id.Value.Should().Be(did);
+        else
+            resolved.DidDocument.Should().BeNull();
+        var metadata = resolved.DocumentMetadata!;
+        metadata.Deactivated.Should().BeTrue();
+        metadata.Scid.Should().Be(did.Split(':')[2]);
+        metadata.VersionNumber.Should().Be(expectedVersionNumber);
+    }
+
+    [Fact]
+    public async Task Issue137_CreateAndDereference_ReportGenesisMetadata()
+    {
+        var (method, httpClient) = CreateMethod();
+        var created = await method.CreateAsync(new DidWebVhCreateOptions
+        {
+            Domain = "example.com",
+            UpdateKey = CreateEd25519Signer()
+        });
+        var did = created.Did.Value;
+        httpClient.SetLogResponse(DidUrlMapper.MapToLogUrl(did),
+            Encoding.UTF8.GetBytes((string)created.Artifacts![DidWebVhArtifacts.DidJsonl]));
+        var dereferencer = new DefaultDidUrlDereferencer(method);
+
+        var dereferenced = await dereferencer.DereferenceAsync(did);
+
+        var expectedScid = did.Split(':')[2];
+        created.Metadata!.Scid.Should().Be(expectedScid);
+        created.Metadata.VersionNumber.Should().Be(1);
+        dereferenced.DereferencingMetadata.Error.Should().BeNull();
+        dereferenced.ContentStream.Should().BeOfType<DidDocument>().Which.Id.Value.Should().Be(did);
+        dereferenced.ContentMetadata.Should().Contain("scid", expectedScid).And.Contain("versionNumber", 1);
+    }
+
+    #endregion
 }

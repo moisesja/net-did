@@ -131,6 +131,8 @@ public static class Replay
         if (m is not null)
         {
             if (m.VersionId is not null) meta["versionId"] = m.VersionId;
+            if (m.Scid is not null) meta["scid"] = m.Scid;
+            if (m.VersionNumber is { } versionNumber) meta["versionNumber"] = versionNumber;
             if (m.Created is { } created) meta["created"] = Iso(created);
             if (m.Updated is { } updated) meta["updated"] = Iso(updated);
             if (m.VersionTime is { } versionTime) meta["versionTime"] = Iso(versionTime);

@@ -1,5 +1,12 @@
 # Lessons
 
+- When adding typed metadata to a shared public model, distinguish each method-spec field from
+  interoperability extensions in the XML docs, PRD, and changelog. Check the metadata type against
+  the specific method spec, the DID Core Recommendation, and the current DID Resolution document.
+  Classify new public properties as a minor release even when they resolve an interoperability gap.
+  Review coverage across creation, version selection, deactivation, dereferencing, and JSON omission
+  when the model appears on all of those paths. (PR #154, review round 1.)
+
 - Treat creation and resolution as a pair for embedded public keys. Validate the original SEC1
   point before compression discards its Y coordinate, and check the encoded length before minting
   the DID. Cover invalid keys and native dependency failures through the public resolver.

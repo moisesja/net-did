@@ -35,6 +35,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `CapableInMemoryKeyStore` require raw private keys of 48 bytes for P-384, 66 bytes for P-521,
   and 32 bytes for the other supported types.
 
+### Added
+
+- **did:webvh document metadata** (issue #137). `DidDocumentMetadata.Scid` exposes the self-certifying
+  identifier as `scid`. `DidDocumentMetadata.VersionNumber` exposes the selected entry's ordinal as
+  numeric `versionNumber`, a DIF interoperability extension beyond did:webvh v1.0 metadata. The
+  current DID Resolution draft permits numbers, while DID Core 1.0 §7.3 excluded them. Both properties
+  are populated at creation and on resolution, including historical resolution.
+
 ## [4.0.0] - 2026-10-28
 
 **Upgrading from 3.1.0.** The major version is for one wire-format break: witnessed did:webvh DIDs.
