@@ -13,7 +13,7 @@ Resolution recomputes the SCID and every entry hash (`LogChainValidator.cs:136-1
 | Happy-path logs accepted | 88 | 73 accepted, 15 rejected |
 | Happy-path exact match | 73 | 0 match, 73 diverge |
 | Negative vectors rejected | 21 | 21 rejected, 0 **accepted** |
-| Negative error code matches | 21 | 1 match, 20 differ |
+| Negative error code matches | 21 | 9 match, 12 differ |
 
 ## A. Hash / wire-format conformance
 
@@ -55,8 +55,6 @@ Each row is one root cause. `Cases` counts the (scenario × implementation) repl
 | Path | Kind | Cases | Ours | Reference implementations |
 |---|---|---:|---|---|
 | `didDocument.service[].id` | impls disagree | 114 | `"#files"` | `"did:webvh:{SCID}:example.com#files"` — dart, java, python, rust, ts<br>`"#files"` — java-eecc |
-| `didDocumentMetadata.scid` | missing from ours | 73 | *(absent)* | `"{SCID}"` — dart, java, java-eecc, python, rust, ts |
-| `didDocumentMetadata.versionNumber` | impls disagree | 58 | *(absent)* | `1` — dart, java, java-eecc, python, rust<br>`(absent)` — ts |
 | `didDocumentMetadata.portable` | impls disagree | 38 | *(absent)* | `false` — java, python, rust, ts<br>`(absent)` — dart, java-eecc |
 | `didDocument.assertionMethod` | impls disagree | 32 | *(absent)* | `[]` — java-eecc, python, rust<br>`["did:webvh:{SCID}:example.com#z6MkjchhfUsD6mmvni8mCdXHw216X…` — dart, java<br>`(absent)` — ts |
 | `didDocument.@context` | impls disagree | 30 | `["https://w3id.org/security/multikey/v1","https://www.w3.org…` | `["https://w3id.org/security/multikey/v1","https://www.w3.org…` — java-eecc, python, rust, ts<br>`"https://www.w3.org/ns/did/v1"` — dart, java |
@@ -66,12 +64,12 @@ Each row is one root cause. `Cases` counts the (scenario × implementation) repl
 | `didDocumentMetadata.watchers` | impls disagree | 30 | *(absent)* | `(absent)` — dart, java, java-eecc<br>`[]` — python, ts<br>`null` — rust |
 | `didDocumentMetadata.deactivated` | impls disagree | 28 | *(absent)* | `false` — python, rust, ts<br>`(absent)` — dart, java, java-eecc |
 | `didDocumentMetadata.witness` | impls disagree | 26 | *(absent)* | `(absent)` — dart, java, java-eecc<br>`{}` — python, ts<br>`null` — rust |
-| `didDocumentMetadata.updated` | missing from ours | 25 | *(absent)* | `"2000-01-01T00:00:00Z"` — python, rust, ts<br>`"2026-07-29T18:17:37Z"` — java<br>`"2026-07-29T18:21:36Z"` — java-eecc |
 | `didDocument.service[].serviceEndpoint` | impls disagree | 20 | `"https://example.com/"` | `"https://example.com/"` — dart, java, java-eecc, python, ts<br>`"https://example.com"` — rust |
 | `didDocumentMetadata.nextKeyHashes` | impls disagree | 15 | *(absent)* | `(absent)` — dart, java, java-eecc, python, rust<br>`[]` — ts |
 | `didDocumentMetadata.prerotation` | impls disagree | 15 | *(absent)* | `(absent)` — dart, java, java-eecc, python, rust<br>`false` — ts |
 | `didDocumentMetadata.previousLogEntryHash` | impls disagree | 15 | *(absent)* | `(absent)` — dart, java, java-eecc, python, rust<br>`"{SCID}"` — ts |
 | `didDocumentMetadata.updateKeys` | impls disagree | 15 | *(absent)* | `(absent)` — dart, java, java-eecc, python, rust<br>`["z6MkjchhfUsD6mmvni8mCdXHw216Xrm9bQe2mBH1P5RDjVJG"]` — ts |
+| `didDocumentMetadata.versionNumber` | impls disagree | 15 | `1` | `1` — dart, java, java-eecc, python, rust<br>`(absent)` — ts |
 | `didDocumentMetadata.versionTime` | impls disagree | 15 | `"2000-01-01T00:00:00Z"` | `"2000-01-01T00:00:00Z"` — python, rust<br>`(absent)` — ts<br>`"2026-07-29T18:17:37Z"` — java |
 | `didDocumentMetadata.portable` | missing from ours | 10 | *(absent)* | `true` — dart, java, java-eecc, python, rust, ts |
 | `didDocument.service[].type` | impls disagree | 6 | *(absent)* | `"relativeRef"` — dart, java-eecc, python, rust<br>`(absent)` — java, ts |
@@ -86,7 +84,7 @@ Each row is one root cause. `Cases` counts the (scenario × implementation) repl
 | `didDocument.verificationMethod[].type` | impls disagree | 4 | *(absent)* | `(absent)` — dart, java, ts<br>`"Multikey"` — java-eecc, python, rust |
 | `didDocumentMetadata.witness.threshold` | impls disagree | 4 | *(absent)* | `1` — python, rust, ts<br>`(absent)` — dart, java, java-eecc |
 | `didDocument.service[].@context` | impls disagree | 3 | *(absent)* | `"https://identity.foundation/linked-vp/contexts/v1"` — dart, java-eecc, python, rust<br>`(absent)` — java, ts |
-| `didDocumentMetadata.updated` | impls disagree | 1 | `"2000-01-02T00:00:00Z"` | `"2000-01-03T00:00:00Z"` — python, rust<br>`"2000-01-02T00:00:00Z"` — ts<br>`"2026-07-29T18:17:38Z"` — java |
+| `didDocumentMetadata.updated` | impls disagree | 2 | `"2000-01-01T00:00:00Z"` | `"2000-01-03T00:00:00Z"` — python, rust<br>`"2000-01-01T00:00:00Z"` — ts<br>`"2026-07-29T18:17:37Z"` — java |
 
 ## C. Negative vectors
 
@@ -98,14 +96,14 @@ Two independent axes. **Rejected** is the security-relevant question — did we 
 | `negative-did-key-body-fragment-mismatch` | committed log | `invalidProof` | `invalidDidLog` | yes | differ |
 | `negative-duplicate-witness-ids` | committed log | `invalidParameters` | `invalidDidLog` | yes | differ |
 | `negative-fragment-leaks-into-domain` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `invalidDid` | yes | match |
-| `negative-lowercase-pct-port-ip` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `notFound` | yes | differ |
-| `negative-path-traversal-did` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `notFound` | yes | differ |
-| `negative-pct-encoded-ip-host` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `notFound` | yes | differ |
-| `negative-pct-encoded-ip-host` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `notFound` | yes | differ |
-| `negative-pct-encoded-ip-host` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `notFound` | yes | differ |
-| `negative-pct-encoded-traversal` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `notFound` | yes | differ |
-| `negative-pct-encoded-traversal` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `notFound` | yes | differ |
-| `negative-pct-encoded-traversal` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `notFound` | yes | differ |
+| `negative-lowercase-pct-port-ip` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `invalidDid` | yes | match |
+| `negative-path-traversal-did` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `invalidDid` | yes | match |
+| `negative-pct-encoded-ip-host` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `invalidDid` | yes | match |
+| `negative-pct-encoded-ip-host` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `invalidDid` | yes | match |
+| `negative-pct-encoded-ip-host` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `invalidDid` | yes | match |
+| `negative-pct-encoded-traversal` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `invalidDid` | yes | match |
+| `negative-pct-encoded-traversal` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `invalidDid` | yes | match |
+| `negative-pct-encoded-traversal` | `did:webvh:Qm0000000000000000000000000000000000000000…` | `invalidDid` | `invalidDid` | yes | match |
 | `negative-portable-scid-swap` | committed log | `invalidDid` | `invalidDidLog` | yes | differ |
 | `negative-pre-rotation-omit-updatekeys` | committed log | `invalidParameters` | `invalidDidLog` | yes | differ |
 | `negative-scid-mismatch-genesis` | committed log | `invalidDid` | `invalidDidLog` | yes | differ |
@@ -116,21 +114,13 @@ Two independent axes. **Rejected** is the security-relevant question — did we 
 | `negative-wrong-cryptosuite` | committed log | `invalidProof` | `invalidDidLog` | yes | differ |
 | `negative-zero-witness-threshold` | committed log | `invalidParameters` | `invalidDidLog` | yes | differ |
 
-### Rejected, but with a different error code (20)
+### Rejected, but with a different error code (12)
 
 | Scenario | Expected | Ours | Resolver diagnostic |
 |---|---|---|---|
 | `negative-cross-did-witness-replay` | `invalidDid` | `witnessValidationFailed` | `Resolving did:webvh:QmU9s4GUNrt8SM9CCCTejsbZj583dXQWUduG1QnWaHbrzS:example.com from https://example.com/.well-known/did.jsonl` |
 | `negative-did-key-body-fragment-mismatch` | `invalidProof` | `invalidDidLog` | `DID log contains invalid did:webvh data for did:webvh:Qmdxt11AjZewCNXX69bpEDobgjySeZ7eFwjf4tgpF6p2Dg:example.com :: FormatException: did:webvh log entry contains malformed content. :: JsonException: Verification method '…` |
 | `negative-duplicate-witness-ids` | `invalidParameters` | `invalidDidLog` | `DID log contains invalid did:webvh data for did:webvh:QmRYjUsnhRqEyLAdZhWGf48Qzfwc1o3nrTkJeGXGMhrEXf:example.com :: FormatException: did:webvh log entry contains malformed content. :: JsonException: Verification method '…` |
-| `negative-lowercase-pct-port-ip` | `invalidDid` | `notFound` | `Resolution failed for did:webvh:Qm0000000000000000000000000000000000000000000000:127.0.0.1%3a8080 :: ArgumentException: Invalid did:webvh domain — non-public host '127.0.0.1': did:webvh:Qm00000000000000000000000000000000…` |
-| `negative-path-traversal-did` | `invalidDid` | `notFound` | `Resolution failed for did:webvh:Qm0000000000000000000000000000000000000000000000:example.com:..:..:admin :: ArgumentException: Invalid did:webvh — traversal path segment '..': did:webvh:Qm00000000000000000000000000000000…` |
-| `negative-pct-encoded-ip-host` | `invalidDid` | `notFound` | `Resolution failed for did:webvh:Qm0000000000000000000000000000000000000000000000:127%2E0%2E0%2E1 :: ArgumentException: Invalid did:webvh domain — non-public host '127.0.0.1': did:webvh:Qm000000000000000000000000000000000…` |
-| `negative-pct-encoded-ip-host` | `invalidDid` | `notFound` | `Resolution failed for did:webvh:Qm0000000000000000000000000000000000000000000000:127%2e0%2e0%2e1 :: ArgumentException: Invalid did:webvh domain — non-public host '127.0.0.1': did:webvh:Qm000000000000000000000000000000000…` |
-| `negative-pct-encoded-ip-host` | `invalidDid` | `notFound` | `Resolution failed for did:webvh:Qm0000000000000000000000000000000000000000000000:169%2E254%2E169%2E254 :: ArgumentException: Invalid did:webvh domain — non-public host '169.254.169.254': did:webvh:Qm000000000000000000000…` |
-| `negative-pct-encoded-traversal` | `invalidDid` | `notFound` | `Resolution failed for did:webvh:Qm0000000000000000000000000000000000000000000000:example.com:%2E%2E:admin :: ArgumentException: Invalid did:webvh — traversal path segment '..': did:webvh:Qm0000000000000000000000000000000…` |
-| `negative-pct-encoded-traversal` | `invalidDid` | `notFound` | `Resolution failed for did:webvh:Qm0000000000000000000000000000000000000000000000:example.com:%2e%2e:admin :: ArgumentException: Invalid did:webvh — traversal path segment '..': did:webvh:Qm0000000000000000000000000000000…` |
-| `negative-pct-encoded-traversal` | `invalidDid` | `notFound` | `Resolution failed for did:webvh:Qm0000000000000000000000000000000000000000000000:example.com:a%2Fb :: ArgumentException: Invalid did:webvh — unsafe path segment character '/': did:webvh:Qm00000000000000000000000000000000…` |
 | `negative-portable-scid-swap` | `invalidDid` | `invalidDidLog` | `Chain validation failed for did:webvh:QmAttackerChosenAfterPortabilityMove:newdomain.example.com :: LogChainValidationException: Entry 2 state.id SCID does not match the log's SCID.` |
 | `negative-pre-rotation-omit-updatekeys` | `invalidParameters` | `invalidDidLog` | `Chain validation failed for did:webvh:QmXpqXh9uM1rN2uBuHQB4qdGUMfJsEouwz8Yn8RaaTXgKq:example.com :: LogChainValidationException: Pre-rotation is active but version 2 does not explicitly define at least one updateKey.` |
 | `negative-scid-mismatch-genesis` | `invalidDid` | `invalidDidLog` | `Chain validation failed for did:webvh:QmAttackerControlledScidThatDoesNotHashToAnything:example.com :: LogChainValidationException: Genesis SCID does not match computed hash (SCID verification failed).` |
@@ -147,21 +137,21 @@ Two independent axes. **Rejected** is the security-relevant question — did we 
 
 | Scenario | Target | `ts` | `python` | `rust` | `java` | `java-eecc` | `dart` |
 |---|---|---|---|---|---|---|---|
-| `basic-create` | `resolutionResult.json` | DIFF (13) | **REJECTED**<br>`invalidDidLog` | DIFF (14) | DIFF (7) | DIFF (7) | DIFF (6) |
-| `basic-update` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (13) | DIFF (6) | DIFF (6) | DIFF (5) |
-| `deactivate` | `resolutionResult.json` | DIFF (9) | **REJECTED**<br>`invalidDidLog` | DIFF (25) | DIFF (13) | DIFF (22) | DIFF (19) |
-| `key-rotation` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (13) | DIFF (6) | DIFF (6) | DIFF (5) |
-| `multi-update` | `resolutionResult.1.json` | DIFF (13) | **REJECTED**<br>`invalidDidLog` | DIFF (14) | DIFF (7) | DIFF (7) | DIFF (6) |
-| `multi-update` | `resolutionResult.2.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (14) | DIFF (6) | DIFF (6) | DIFF (5) |
-| `multi-update` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (13) | DIFF (6) | DIFF (6) | DIFF (5) |
-| `multiple-update-keys` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (13) | — | DIFF (6) | — |
-| `portable` | `resolutionResult.json` | DIFF (13) | **REJECTED**<br>`invalidDidLog` | DIFF (14) | DIFF (7) | DIFF (8) | DIFF (7) |
-| `portable-move` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (13) | DIFF (6) | DIFF (7) | DIFF (6) |
-| `pre-rotation` | `resolutionResult.json` | DIFF (13) | **REJECTED**<br>`invalidDidLog` | DIFF (14) | DIFF (7) | DIFF (7) | DIFF (6) |
-| `pre-rotation-consume` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (13) | DIFF (6) | DIFF (6) | DIFF (5) |
-| `services` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (13) | DIFF (6) | DIFF (6) | DIFF (5) |
-| `witness-threshold` | `resolutionResult.json` | DIFF (14) | **REJECTED**<br>`invalidDidLog` | DIFF (15) | DIFF (7) | DIFF (7) | DIFF (6) |
-| `witness-update` | `resolutionResult.json` | DIFF (13) | **REJECTED**<br>`invalidDidLog` | DIFF (15) | DIFF (6) | DIFF (6) | DIFF (5) |
+| `basic-create` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (11) | DIFF (4) | DIFF (4) | DIFF (3) |
+| `basic-update` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (11) | DIFF (4) | DIFF (4) | DIFF (3) |
+| `deactivate` | `resolutionResult.json` | DIFF (9) | **REJECTED**<br>`invalidDidLog` | DIFF (23) | DIFF (11) | DIFF (20) | DIFF (17) |
+| `key-rotation` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (11) | DIFF (4) | DIFF (4) | DIFF (3) |
+| `multi-update` | `resolutionResult.1.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (12) | DIFF (4) | DIFF (4) | DIFF (3) |
+| `multi-update` | `resolutionResult.2.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (12) | DIFF (4) | DIFF (4) | DIFF (3) |
+| `multi-update` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (11) | DIFF (4) | DIFF (4) | DIFF (3) |
+| `multiple-update-keys` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (11) | — | DIFF (4) | — |
+| `portable` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (11) | DIFF (4) | DIFF (5) | DIFF (4) |
+| `portable-move` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (11) | DIFF (4) | DIFF (5) | DIFF (4) |
+| `pre-rotation` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (11) | DIFF (4) | DIFF (4) | DIFF (3) |
+| `pre-rotation-consume` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (11) | DIFF (4) | DIFF (4) | DIFF (3) |
+| `services` | `resolutionResult.json` | DIFF (12) | **REJECTED**<br>`invalidDidLog` | DIFF (11) | DIFF (4) | DIFF (4) | DIFF (3) |
+| `witness-threshold` | `resolutionResult.json` | DIFF (13) | **REJECTED**<br>`invalidDidLog` | DIFF (12) | DIFF (4) | DIFF (4) | DIFF (3) |
+| `witness-update` | `resolutionResult.json` | DIFF (13) | **REJECTED**<br>`invalidDidLog` | DIFF (13) | DIFF (4) | DIFF (4) | DIFF (3) |
 
 ## E. Full diagnostics for rejected logs
 

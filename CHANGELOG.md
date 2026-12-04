@@ -51,8 +51,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **did:webvh genesis timestamp** (issue #138). Resolution now includes `updated` equal to
-  `created` when the selected version is genesis.
+- **Behavior change: did:webvh genesis timestamp** (issue #138). Create and successful
+  resolution of genesis return `updated` equal to `created`, following the
+  [did:webvh v1.0 example](https://identity.foundation/didwebvh/v1.0/#read-resolve).
+  [DID Core 1.0 §7.1.3](https://www.w3.org/TR/did-1.0/#did-document-metadata) and
+  [DID Resolution §4.3](https://www.w3.org/TR/2026/CRD-did-resolution-1.0-20261130/#did-document-metadata)
+  omit `updated` before any Update operation. Successful did:webvh resolution now always
+  sets `Updated`, replacing the previous `Updated is null` signal for genesis. Use
+  `VersionNumber == 1` to identify the selected did:webvh genesis version. A historical
+  selection can return genesis even when later entries exist. Other DID methods keep their
+  own metadata semantics. For example, did:ethr can still return null before a recorded change.
+  Historical did:webvh resolution reports the selected version's timestamp. This is a
+  deliberate departure from the literal did:webvh v1.0 last-valid-entry rule for a log with
+  a later valid entry, consistent with four of five implementations that selected genesis
+  in the [pinned DIF multi-update vector](https://github.com/decentralized-identity/didwebvh-test-suite/tree/f792ce4568c8c3efb3b6a055a1c2ba963dc00c35/vectors/multi-update).
 - **did:webvh identifier errors** (issue #139). Identifiers rejected by log URL validation
   return `invalidDid` before fetching. Missing logs still return `notFound`.
 
