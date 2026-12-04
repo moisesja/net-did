@@ -26,6 +26,7 @@ public sealed record NegativeResult
     public required string Input { get; init; }
     /// <summary>Whether the input was a DID string (URL-only vector) rather than a committed log.</summary>
     public required bool UrlOnly { get; init; }
+    public required bool LogFetchAttempted { get; init; }
     public required IReadOnlyList<string> ExpectedErrors { get; init; }
     public string? ActualError { get; init; }
     public required IReadOnlyList<string> Diagnostics { get; init; }
@@ -154,6 +155,7 @@ public static class Checks
                         Scenario = scenario.Name,
                         Input = step.Did!,
                         UrlOnly = true,
+                        LogFetchAttempted = outcome.LogFetchAttempted,
                         ExpectedErrors = step.ExpectError is not null ? [step.ExpectError] : expected,
                         ActualError = outcome.Error,
                         Diagnostics = outcome.Diagnostics,
@@ -177,6 +179,7 @@ public static class Checks
                 Scenario = scenario.Name,
                 Input = did,
                 UrlOnly = false,
+                LogFetchAttempted = result.LogFetchAttempted,
                 ExpectedErrors = expected,
                 ActualError = result.Error,
                 Diagnostics = result.Diagnostics,

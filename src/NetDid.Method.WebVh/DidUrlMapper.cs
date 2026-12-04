@@ -14,6 +14,7 @@ public static partial class DidUrlMapper
     private const string MethodPrefix = "did:webvh:";
     private const string EncodedPortSeparator = "%3A";
     private const string PercentEncodedOctet = "%[0-9A-Fa-f]{2}";
+    private const string DnsNameRequired = "The did:webvh host must be a fully qualified DNS name.";
 
     private static readonly IdnMapping DnsIdnMapping = new() { UseStd3AsciiRules = true };
 
@@ -44,6 +45,11 @@ public static partial class DidUrlMapper
     /// <summary>Read the optional encoded deployment path, joined with slashes.</summary>
     public static string? ExtractPath(string did) => SplitIdentifier(did).Path;
 
+    internal static string GetSafeRejectionReason(Exception exception)
+        => exception is IdentifierMappingException rejection
+            ? rejection.Reason
+            : "The identifier could not be mapped to an HTTPS URL.";
+
     // Creation validates the location before the SCID is computed. The unpublished
     // placeholder is never accepted by the public URL mappers.
     internal static string NormalizeCreateDomain(string domain, string? path)
@@ -62,7 +68,7 @@ public static partial class DidUrlMapper
             || code != MultihashCode.Sha2_256
             || digest?.Length != 32)
         {
-            throw new ArgumentException("A did:webvh SCID must be a 46-character base58btc SHA-256 multihash.", nameof(did));
+            throw new IdentifierMappingException("A did:webvh SCID must be a 46-character base58btc SHA-256 multihash.", nameof(did));
         }
 
         return BuildHttpsUrl(domain, path, filename);
@@ -83,14 +89,14 @@ public static partial class DidUrlMapper
         };
         var url = builder.Uri;
         if (url.HostNameType != UriHostNameType.Dns)
-            throw new ArgumentException("The did:webvh host must be a fully qualified DNS name.", nameof(domain));
+            throw new IdentifierMappingException(DnsNameRequired, nameof(domain));
 
         return url;
     }
 
     private static (string Host, int? Port) ValidateDomain(string domain)
     {
-        ArgumentException.ThrowIfNullOrEmpty(domain);
+        ArgumentNullException.ThrowIfNull(domain);
 
         var separator = domain.IndexOf(EncodedPortSeparator, StringComparison.OrdinalIgnoreCase);
         var encodedHost = separator < 0 ? domain : domain[..separator];
@@ -103,23 +109,32 @@ public static partial class DidUrlMapper
                 || !int.TryParse(encodedPort, NumberStyles.None, CultureInfo.InvariantCulture, out var parsedPort)
                 || parsedPort is < 1 or > 65535)
             {
-                throw new ArgumentException("A did:webvh port must contain one to five digits and be between 1 and 65535.", nameof(domain));
+                throw new IdentifierMappingException("A did:webvh port must contain one to five digits and be between 1 and 65535.", nameof(domain));
             }
 
             port = parsedPort;
         }
 
         if (!EncodedDnsName().IsMatch(encodedHost))
-            throw new ArgumentException("The did:webvh domain must contain at least two encoded DNS labels.", nameof(domain));
+            throw new IdentifierMappingException("The did:webvh domain must contain at least two encoded DNS labels.", nameof(domain));
 
         var decodedHost = Uri.UnescapeDataString(encodedHost);
         if (decodedHost.Any(static c => char.IsControl(c) || char.IsWhiteSpace(c)
             || char.IsAscii(c) && !char.IsAsciiLetterOrDigit(c) && c is not ('.' or '-')))
         {
-            throw new ArgumentException("The did:webvh domain contains a disallowed character.", nameof(domain));
+            throw new IdentifierMappingException("The did:webvh domain contains a disallowed character.", nameof(domain));
         }
 
-        var host = DnsIdnMapping.GetAscii(decodedHost.Normalize());
+        string host;
+        try
+        {
+            host = DnsIdnMapping.GetAscii(decodedHost.Normalize());
+        }
+        catch (ArgumentException)
+        {
+            throw new IdentifierMappingException(DnsNameRequired, nameof(domain));
+        }
+
         var labels = host.Split('.');
         if (host.Length > 253
             || labels.Length < 2
@@ -130,7 +145,7 @@ public static partial class DidUrlMapper
             || WebVhNetworkPolicy.IsLocalhost(host)
             || IPAddress.TryParse(host, out _))
         {
-            throw new ArgumentException("The did:webvh host must be a fully qualified DNS name.", nameof(domain));
+            throw new IdentifierMappingException(DnsNameRequired, nameof(domain));
         }
 
         return (host, port);
@@ -146,7 +161,7 @@ public static partial class DidUrlMapper
         {
             var segment = segments[index];
             if (!EncodedPathSegment().IsMatch(segment))
-                throw new ArgumentException("The did:webvh path must contain nonempty encoded segments.", nameof(path));
+                throw new IdentifierMappingException("The did:webvh path must contain nonempty encoded segments.", nameof(path));
 
             var decoded = Uri.UnescapeDataString(segment);
             if (decoded is "." or ".."
@@ -154,7 +169,7 @@ public static partial class DidUrlMapper
                 || char.IsWhiteSpace(decoded[^1])
                 || decoded.Any(IsUnsafePathSegmentChar))
             {
-                throw new ArgumentException("The did:webvh path contains a disallowed segment.", nameof(path));
+                throw new IdentifierMappingException("The did:webvh path contains a disallowed segment.", nameof(path));
             }
 
             segments[index] = Uri.EscapeDataString(decoded);
@@ -170,13 +185,20 @@ public static partial class DidUrlMapper
     {
         var methodSpecificId = DidParser.ExtractMethodSpecificId(did);
         if (methodSpecificId is null || !did.StartsWith(MethodPrefix, StringComparison.Ordinal))
-            throw new ArgumentException("Expected a bare did:webvh identifier.", nameof(did));
+            throw new IdentifierMappingException("Expected a bare did:webvh identifier.", nameof(did));
 
         var parts = methodSpecificId.Split(':');
         if (parts.Length < 2)
-            throw new ArgumentException("A did:webvh identifier requires a domain.", nameof(did));
+            throw new IdentifierMappingException("A did:webvh identifier requires a domain.", nameof(did));
 
         var path = parts.Length > 2 ? string.Join('/', parts, 2, parts.Length - 2) : null;
         return (parts[0], parts[1], path);
+    }
+
+    // Only messages assigned by this validator may be included in resolver warnings.
+    private sealed class IdentifierMappingException(string reason, string parameterName)
+        : ArgumentException(reason, parameterName)
+    {
+        public string Reason { get; } = reason;
     }
 }

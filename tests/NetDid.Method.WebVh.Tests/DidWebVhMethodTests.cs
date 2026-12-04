@@ -358,11 +358,12 @@ public class DidWebVhMethodTests
     private const string Issue139Scid = ScidGeneratorTests.KnownScid;
 
     [Theory]
-    [InlineData($"did:webvh:{Issue139Scid}")]
-    [InlineData($"did:webvh:{Issue139Scid}::docs")]
-    [InlineData($"did:webvh:{Issue139Scid}:example.com%3A65536")]
-    [InlineData($"did:webvh:{Issue139Scid}:example.com:docs::issuer")]
-    public async Task Issue139_Resolve_InvalidMethodIdentifier_ReturnsInvalidDidBeforeFetch(string did)
+    [InlineData($"did:webvh:{Issue139Scid}", "A did:webvh identifier requires a domain.")]
+    [InlineData($"did:webvh:{Issue139Scid}::docs", "The did:webvh domain must contain at least two encoded DNS labels.")]
+    [InlineData($"did:webvh:{Issue139Scid}:example.com%3A65536", "A did:webvh port must contain one to five digits and be between 1 and 65535.")]
+    [InlineData($"did:webvh:{Issue139Scid}:example.com:docs::issuer", "The did:webvh path must contain nonempty encoded segments.")]
+    [InlineData($"did:webvh:{Issue139Scid}:example.com:docs%20issuer", "The did:webvh path contains a disallowed segment.")]
+    public async Task Issue139_Resolve_InvalidMethodIdentifier_ReturnsInvalidDidBeforeFetch(string did, string reason)
     {
         DidParser.IsValid(did).Should().BeTrue();
         var httpClient = Substitute.For<IWebVhHttpClient>();
@@ -374,11 +375,36 @@ public class DidWebVhMethodTests
         result.DidDocument.Should().BeNull();
         result.ResolutionMetadata.Error.Should().Be("invalidDid");
         httpClient.ReceivedCalls().Should().BeEmpty();
+        var warning = ReadInvalidDidWarning(logger);
+        warning["Did"].Should().Be(did);
+        warning["Reason"].Should().Be(reason);
+    }
+
+    [Fact]
+    public async Task Issue139_Resolve_InvalidIdentifier_CapsTheLoggedDid()
+    {
+        var did = $"did:webvh:{new string('A', 300)}:example.com";
+        DidParser.IsValid(did).Should().BeTrue();
+        var httpClient = Substitute.For<IWebVhHttpClient>();
+        var logger = Substitute.For<ILogger<DidWebVhMethod>>();
+        var method = new DidWebVhMethod(httpClient, logger);
+
+        var result = await method.ResolveAsync(did);
+
+        result.ResolutionMetadata.Error.Should().Be("invalidDid");
+        httpClient.ReceivedCalls().Should().BeEmpty();
+        var warning = ReadInvalidDidWarning(logger);
+        warning["Did"].Should().Be(did[..253] + "...");
+        warning["Reason"].Should().Be("A did:webvh SCID must be a 46-character base58btc SHA-256 multihash.");
+    }
+
+    private static IReadOnlyDictionary<string, object?> ReadInvalidDidWarning(ILogger<DidWebVhMethod> logger)
+    {
         var log = logger.ReceivedCalls().Should().ContainSingle().Which.GetArguments();
         log[0].Should().Be(LogLevel.Warning);
-        log[2].Should().NotBeNull();
-        log[2]!.ToString().Should().Be("Invalid did:webvh identifier");
         log[3].Should().BeNull();
+        var state = log[2].Should().BeAssignableTo<IReadOnlyList<KeyValuePair<string, object?>>>().Which;
+        return state.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
     }
 
     [Theory]
@@ -391,6 +417,8 @@ public class DidWebVhMethodTests
     [InlineData(Issue139Scid, "iss_uer.example")]
     [InlineData(Issue139Scid, "-issuer.example")]
     [InlineData(Issue139Scid, "192.0.2.1")]
+    [InlineData(Issue139Scid, "8.8.8.8")]
+    [InlineData(Issue139Scid, "8.8.8.8%3A8080")]
     [InlineData(Issue139Scid, "example.com%3A000443")]
     [InlineData(Issue139Scid, "example.com%3A%38%34%34%33")]
     [InlineData(Issue139Scid, "example.com:documents%E2%80%83")]

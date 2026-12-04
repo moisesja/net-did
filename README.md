@@ -764,11 +764,13 @@ multihash as the SCID and a fully qualified DNS host. For ports, use `%3A` and o
 representing 1–65535. The resolver also accepts `%3a`. Encode international domain labels and
 deployment path segments as percent-encoded UTF-8 in the identifier. The HTTPS mapper uses .NET's
 `IdnMapping` with STD3 naming rules for the host and escapes path segments without rewriting the
-original DID used to verify the log. NetDid
-also rejects decoded controls, ASCII spaces, and delimiters such as `?`, `#`, or `%` in path segments.
+original DID used to verify the log. The runtime's IDNA compatibility mappings can accept or
+normalize characters differently from strict IDNA2008. NetDid also rejects decoded controls,
+ASCII spaces, and delimiters such as `?`, `#`, or `%` in path segments.
 
-An invalid identifier returns `invalidDid` before any fetch. A missing log at a valid URL returns
-`notFound`. When creating a DID, set `Domain` to an encoded DNS name such as `example.com%3A8443`
+An invalid identifier returns `invalidDid` before any fetch. The mapper warning includes up to
+256 characters of the original encoded DID and a fixed reason. A missing log at a valid URL
+returns `notFound`. When creating a DID, set `Domain` to an encoded DNS name such as `example.com%3A8443`
 and use slash-delimited encoded segments for `Path`. Create emits uppercase `%3A` for the port
 separator. Create and Update validate the location before signing. An already published DID that
 fails the new rules requires a newly created conforming DID because the log and SCID bind the
