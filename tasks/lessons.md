@@ -1,5 +1,21 @@
 # Lessons
 
+- Apply the same cumulative evidence boundary to historical selection and current metadata.
+  Test with staggered witness proofs and an unwitnessed head so an all-valid fast path cannot
+  hide a fallback that changes the evidence range. (PR #161, round-three review.)
+
+- Separate the selected version’s verification obligations from the evidence range. A cumulative
+  witness proof on a later published, controller-validated entry can establish an earlier version.
+  Cover pruned witness files in historical resolution, treat later controller and witness checks
+  separately, and preserve the earlier proof path within the same verification budget.
+  (PR #161, round-two review.)
+
+- Separate the selected document version from fields the method specification defines as current.
+  When a historical response uses later metadata, authenticate the selected prefix independently
+  and preserve it if later validation fails. Check malformed values in parsed entries as well
+  as proof and retrieval failures. When adding metadata to a shared model, test the configured
+  JSON naming policy and the fixed dereferencing property names. (PR #161 review.)
+
 - Validate every public-key representation at a shared resolver boundary. A dependency can
   validate EC and BLS points while returning unchecked Ed25519 or X25519 lengths. Use
   representation-specific cases in tests, and check decode failures separately from validation

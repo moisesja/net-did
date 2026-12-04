@@ -3749,4 +3749,377 @@ public class DidWebVhMethodTests
     }
 
     #endregion
+
+    #region Issue #158 — effective did:webvh metadata
+
+    [Fact]
+    public async Task Issue158_ResolveAndDereference_ReportDefaultMetadata()
+    {
+        var (method, httpClient) = CreateMethod();
+        var created = await method.CreateAsync(new DidWebVhCreateOptions
+        {
+            Domain = "example.com",
+            UpdateKey = CreateEd25519Signer()
+        });
+        var did = created.Did.Value;
+        httpClient.SetLogResponse(DidUrlMapper.MapToLogUrl(did),
+            Encoding.UTF8.GetBytes((string)created.Artifacts![DidWebVhArtifacts.DidJsonl]));
+
+        var resolved = await method.ResolveAsync(did);
+        var dereferenced = await new DefaultDidUrlDereferencer(method).DereferenceAsync(did);
+
+        resolved.ResolutionMetadata.Error.Should().BeNull();
+        resolved.Artifacts.Should().BeNull();
+        dereferenced.DereferencingMetadata.Error.Should().BeNull();
+        dereferenced.ContentStream.Should().BeOfType<DidDocument>().Which.Id.Value.Should().Be(did);
+        var metadata = resolved.DocumentMetadata!;
+        metadata.Watchers.Should().BeEmpty();
+        metadata.Ttl.Should().Be("3600");
+        metadata.Portable.Should().BeFalse();
+        metadata.Witness.Should().Be(new DidWebVhWitnessMetadata());
+        AssertMethodMetadataDefaults(metadata.ToPropertyDictionary());
+        AssertMethodMetadataDefaults(dereferenced.ContentMetadata!);
+
+        var json = JsonSerializer.SerializeToElement(metadata, new JsonSerializerOptions
+        {
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+        });
+        json.GetProperty("watchers").GetArrayLength().Should().Be(0);
+        json.GetProperty("ttl").GetString().Should().Be("3600");
+        json.GetProperty("portable").GetBoolean().Should().BeFalse();
+        json.GetProperty("witness").EnumerateObject().Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(1, 1, "3600", "https://initial.example.com/watcher")]
+    [InlineData(2, 2, "1800", "https://initial.example.com/watcher")]
+    [InlineData(3, 1, "3600", "https://replacement.example.com/watcher")]
+    [InlineData(3, 2, "1800", "https://replacement.example.com/watcher")]
+    [InlineData(3, 3, "1800", "https://replacement.example.com/watcher")]
+    [InlineData(4, 1, "3600", null)]
+    [InlineData(4, 4, "0", null)]
+    public async Task Issue158_ResolveAndDereference_UseCurrentWatchersAndSelectedTtl(
+        int lastVersion, int selectedVersion, string expectedTtl, string? expectedWatcher)
+    {
+        var (method, httpClient) = CreateMethod();
+        var signer = CreateEd25519Signer();
+        var created = await method.CreateAsync(new DidWebVhCreateOptions
+        {
+            Domain = "example.com",
+            UpdateKey = signer,
+            Watchers = ["https://initial.example.com/watcher"]
+        });
+        var did = created.Did.Value;
+        var log = Encoding.UTF8.GetBytes((string)created.Artifacts![DidWebVhArtifacts.DidJsonl]);
+        foreach (var change in new DidWebVhParameterUpdates[]
+        {
+            new() { Ttl = 1800 },
+            new() { Watchers = ["https://replacement.example.com/watcher"] },
+            new() { Ttl = 0, Watchers = [] }
+        })
+        {
+            var updated = await method.UpdateAsync(did, new DidWebVhUpdateOptions
+            {
+                CurrentLogContent = log,
+                SigningKey = signer,
+                ParameterUpdates = change
+            });
+            log = Encoding.UTF8.GetBytes((string)updated.Artifacts![DidWebVhArtifacts.DidJsonl]);
+        }
+
+        var entries = LogEntrySerializer.ParseJsonLines(log).Take(lastVersion).ToArray();
+        httpClient.SetLogResponse(DidUrlMapper.MapToLogUrl(did), LogEntrySerializer.ToJsonLines(entries));
+        var versionId = selectedVersion < lastVersion ? entries[selectedVersion - 1].VersionId : null;
+        var result = await method.ResolveAsync(did, new DidResolutionOptions
+        {
+            VersionId = versionId,
+            IncludeLog = true
+        });
+        var didUrl = versionId is null ? did : $"{did}?versionId={versionId}";
+        var dereferenced = await new DefaultDidUrlDereferencer(method).DereferenceAsync(didUrl);
+
+        result.ResolutionMetadata.Error.Should().BeNull();
+        dereferenced.DereferencingMetadata.Error.Should().BeNull();
+        var properties = result.DocumentMetadata!.ToPropertyDictionary();
+        properties.Should().Contain("ttl", expectedTtl);
+        var content = dereferenced.ContentMetadata!;
+        content.Should().Contain("ttl", expectedTtl).And.Contain("versionNumber", selectedVersion);
+        content["watchers"].Should().BeEquivalentTo(properties["watchers"]);
+        var logEntries = (IReadOnlyList<LogEntry>)result.Artifacts![DidWebVhArtifacts.LogEntries];
+        logEntries.Should().HaveCount(selectedVersion);
+        var watchers = properties["watchers"].Should().BeAssignableTo<IReadOnlyList<string>>().Subject;
+        if (expectedWatcher is null)
+            watchers.Should().BeEmpty();
+        else
+        {
+            watchers.Should().Equal(expectedWatcher);
+            watchers.Should().NotBeSameAs(logEntries.Last(entry => entry.Parameters.Watchers is not null).Parameters.Watchers);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, false, null, false)]
+    [InlineData(false, false, null, false)]
+    [InlineData(false, true, "missing-ordinal", false)]
+    [InlineData(false, true, "2147483648-overflow", false)]
+    [InlineData(false, true, null, false)]
+    [InlineData(false, false, null, true)]
+    public async Task Issue158_HistoricalMetadata_UsesVerifiedMiddleOrLaterDeactivation(
+        bool validDeactivation, bool invalidVersion, string? malformedVersionId, bool invalidHashInput)
+    {
+        var (method, httpClient) = CreateMethod();
+        var signer = CreateEd25519Signer();
+        var genesis = await CreateIssue158ImportedGenesisAsync(signer, portable: false);
+        var middle = await AppendIssue158ImportedEntryAsync(genesis, new LogEntryParameters
+        {
+            Ttl = 0,
+            Watchers = ["https://current.example.com/watcher"]
+        }, signer);
+        var tail = await AppendIssue158ImportedEntryAsync(middle, validDeactivation
+            ? new LogEntryParameters { Deactivated = true }
+            : new LogEntryParameters
+            {
+                Ttl = invalidVersion || invalidHashInput ? null : -1,
+                Watchers = []
+            }, signer);
+        if (invalidVersion)
+            tail = tail with { VersionId = malformedVersionId! };
+
+        var did = genesis.State.Id.Value;
+        var tailJson = LogEntrySerializer.Serialize(tail);
+        if (invalidHashInput)
+        {
+            using var parsed = JsonDocument.Parse(tailJson);
+            var state = parsed.RootElement.GetProperty("state").GetRawText();
+            tailJson = tailJson.Replace(state, "{\"extension\":1e400," + state[1..],
+                StringComparison.Ordinal);
+        }
+        var log = string.Join('\n', LogEntrySerializer.Serialize(genesis), LogEntrySerializer.Serialize(middle), tailJson);
+        httpClient.SetLogResponse(DidUrlMapper.MapToLogUrl(did), Encoding.UTF8.GetBytes(log));
+
+        var historicallyResolved = await method.ResolveAsync(did,
+            new DidResolutionOptions { VersionId = genesis.VersionId, IncludeLog = true });
+        var latest = await method.ResolveAsync(did);
+
+        historicallyResolved.ResolutionMetadata.Error.Should().BeNull();
+        historicallyResolved.DidDocument.Should().NotBeNull();
+        var metadata = historicallyResolved.DocumentMetadata!;
+        metadata.VersionNumber.Should().Be(1);
+        metadata.Updated.Should().Be(genesis.VersionTime);
+        metadata.Ttl.Should().Be("3600");
+        metadata.Watchers.Should().Equal("https://current.example.com/watcher");
+        metadata.Deactivated.Should().Be(validDeactivation ? true : null);
+        ((IReadOnlyList<LogEntry>)historicallyResolved.Artifacts![DidWebVhArtifacts.LogEntries])
+            .Should().ContainSingle().Which.VersionId.Should().Be(genesis.VersionId);
+        if (validDeactivation)
+        {
+            latest.ResolutionMetadata.Error.Should().BeNull();
+            latest.DidDocument.Should().BeNull();
+            latest.DocumentMetadata!.Deactivated.Should().BeTrue();
+            latest.DocumentMetadata.Watchers.Should().Equal("https://current.example.com/watcher");
+            latest.DocumentMetadata.Ttl.Should().Be("0");
+        }
+        else
+        {
+            latest.ResolutionMetadata.Error.Should().Be("invalidDidLog");
+            latest.DocumentMetadata.Should().BeNull();
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Issue158_HistoricalMetadata_PreservesSelectedVersionWhenLaterWitnessFetchFails(
+        bool timesOut, bool callerCancels)
+    {
+        var http = Substitute.For<IWebVhHttpClient>();
+        var method = new DidWebVhMethod(http) { Clock = _clock };
+        using var cancellation = new CancellationTokenSource();
+        var controller = CreateEd25519Signer();
+        var witness = CreateEd25519Signer();
+        var genesis = await CreateIssue158ImportedGenesisAsync(controller, portable: false);
+        var middle = await AppendIssue158ImportedEntryAsync(genesis, new LogEntryParameters
+        {
+            Watchers = ["https://verified.example.com/watcher"]
+        }, controller);
+        var later = await AppendIssue158ImportedEntryAsync(middle, new LogEntryParameters
+        {
+            Watchers = ["https://unverified.example.com/watcher"],
+            Witness = new WitnessConfig
+            {
+                Threshold = 1,
+                Witnesses = [new WitnessEntry { Id = $"did:key:{witness.MultibasePublicKey}" }]
+            }
+        }, controller);
+        var did = genesis.State.Id.Value;
+        var didLog = LogEntrySerializer.ToJsonLines([genesis, middle, later]);
+        http.FetchDidLogAsync(DidUrlMapper.MapToLogUrl(did), cancellation.Token)
+            .Returns(Task.FromResult<byte[]?>(didLog));
+        http.FetchWitnessFileAsync(DidUrlMapper.MapToWitnessUrl(did), cancellation.Token)
+            .Returns(_ =>
+            {
+                if (callerCancels)
+                    cancellation.Cancel();
+                Exception failure = timesOut
+                    ? new TaskCanceledException("The mock witness request timed out.")
+                    : new HttpRequestException("The mock witness request failed.");
+                return Task.FromException<byte[]?>(failure);
+            });
+        var resolve = () => method.ResolveAsync(
+            did, new DidResolutionOptions { VersionId = genesis.VersionId }, cancellation.Token);
+
+        if (callerCancels)
+        {
+            await resolve.Should().ThrowAsync<OperationCanceledException>();
+        }
+        else
+        {
+            var result = await resolve();
+            result.ResolutionMetadata.Error.Should().BeNull();
+            result.DocumentMetadata!.VersionId.Should().Be(genesis.VersionId);
+            result.DocumentMetadata.Watchers.Should().Equal("https://verified.example.com/watcher");
+            result.DocumentMetadata.Witness.Should().Be(new DidWebVhWitnessMetadata());
+        }
+
+        await http.Received(1).FetchWitnessFileAsync(DidUrlMapper.MapToWitnessUrl(did), cancellation.Token);
+    }
+
+    [Fact]
+    public async Task Issue158_Resolve_ReportsPortableOnlyUntilTheFlagIsCleared()
+    {
+        var (method, httpClient) = CreateMethod();
+        var signer = CreateEd25519Signer();
+        var genesis = await CreateIssue158ImportedGenesisAsync(signer, portable: true);
+        var inherited = await AppendIssue158ImportedEntryAsync(genesis, new LogEntryParameters(), signer);
+        var cleared = await AppendIssue158ImportedEntryAsync(inherited,
+            new LogEntryParameters { Portable = false }, signer);
+        var did = genesis.State.Id.Value;
+        httpClient.SetLogResponse(DidUrlMapper.MapToLogUrl(did),
+            LogEntrySerializer.ToJsonLines([genesis, inherited, cleared]));
+
+        var historical = await method.ResolveAsync(did, new DidResolutionOptions { VersionId = inherited.VersionId });
+        var latest = await method.ResolveAsync(did);
+
+        historical.ResolutionMetadata.Error.Should().BeNull();
+        historical.DocumentMetadata!.ToPropertyDictionary().Should().Contain("portable", true);
+        latest.ResolutionMetadata.Error.Should().BeNull();
+        latest.DocumentMetadata!.ToPropertyDictionary().Should().Contain("portable", false);
+    }
+
+    [Theory]
+    [InlineData(false, false, -1, true)]
+    [InlineData(false, false, -1, false)]
+    [InlineData(false, true, null, false)]
+    [InlineData(true, true, null, false)]
+    public async Task Issue158_Resolve_RejectsOutOfRangeMetadataParameters(
+        bool genesisPortable, bool portable, int? ttl, bool invalidGenesis)
+    {
+        var (method, httpClient) = CreateMethod();
+        var signer = CreateEd25519Signer();
+        var genesis = await CreateIssue158ImportedGenesisAsync(signer, portable: genesisPortable,
+            ttl: invalidGenesis ? ttl : null);
+        var entries = new List<LogEntry> { genesis };
+        if (!invalidGenesis)
+            entries.Add(await AppendIssue158ImportedEntryAsync(genesis,
+                new LogEntryParameters { Portable = portable, Ttl = ttl }, signer));
+        var did = genesis.State.Id.Value;
+        var log = LogEntrySerializer.ToJsonLines(entries);
+        httpClient.SetLogResponse(DidUrlMapper.MapToLogUrl(did), log);
+
+        var result = await method.ResolveAsync(did);
+
+        result.ResolutionMetadata.Error.Should().Be("invalidDidLog");
+        result.DocumentMetadata.Should().BeNull();
+        var update = () => method.UpdateAsync(did, new DidWebVhUpdateOptions
+        {
+            CurrentLogContent = log,
+            SigningKey = signer
+        });
+        var deactivate = () => method.DeactivateAsync(did, new DidWebVhDeactivateOptions
+        {
+            CurrentLogContent = log,
+            SigningKey = signer
+        });
+        await update.Should().ThrowAsync<LogChainValidationException>();
+        await deactivate.Should().ThrowAsync<LogChainValidationException>();
+        if (!invalidGenesis)
+        {
+            var historical = await method.ResolveAsync(did, new DidResolutionOptions { VersionId = genesis.VersionId });
+            historical.ResolutionMetadata.Error.Should().BeNull();
+            historical.DocumentMetadata!.ToPropertyDictionary().Should()
+                .Contain("portable", genesisPortable).And.Contain("ttl", "3600");
+        }
+    }
+
+    [Fact]
+    public async Task Issue158_Update_RejectsNegativeTtl()
+    {
+        var (method, _) = CreateMethod();
+        var signer = CreateEd25519Signer();
+        var created = await method.CreateAsync(new DidWebVhCreateOptions
+        {
+            Domain = "example.com",
+            UpdateKey = signer
+        });
+
+        var update = () => method.UpdateAsync(created.Did.Value, new DidWebVhUpdateOptions
+        {
+            CurrentLogContent = Encoding.UTF8.GetBytes((string)created.Artifacts![DidWebVhArtifacts.DidJsonl]),
+            SigningKey = signer,
+            ParameterUpdates = new DidWebVhParameterUpdates { Ttl = -1 }
+        });
+
+        await update.Should().ThrowAsync<LogChainValidationException>();
+    }
+
+    private static void AssertMethodMetadataDefaults(IReadOnlyDictionary<string, object> properties)
+    {
+        properties.Should().Contain("ttl", "3600").And.Contain("portable", false);
+        properties["watchers"].Should().BeAssignableTo<IReadOnlyList<string>>().Which.Should().BeEmpty();
+        properties["witness"].Should().BeAssignableTo<IReadOnlyDictionary<string, object>>().Which.Should().BeEmpty();
+    }
+
+    private static async Task<LogEntry> CreateIssue158ImportedGenesisAsync(ISigner signer, bool portable, int? ttl = null)
+    {
+        var template = new LogEntry
+        {
+            VersionId = ScidGenerator.SafePlaceholder,
+            VersionTime = new DateTimeOffset(2026, 8, 22, 12, 0, 0, TimeSpan.Zero),
+            Parameters = new LogEntryParameters
+            {
+                Method = DidWebVhMethod.MethodVersion,
+                Scid = ScidGenerator.SafePlaceholder,
+                UpdateKeys = [signer.MultibasePublicKey],
+                Portable = portable,
+                Ttl = ttl
+            },
+            State = new DidDocument { Id = new Did($"did:webvh:{ScidGenerator.SafePlaceholder}:example.com") }
+        };
+        var preScid = LogEntrySerializer.SerializeWithoutProof(template)
+            .Replace(ScidGenerator.SafePlaceholder, ScidGenerator.Placeholder, StringComparison.Ordinal);
+        var withScid = ScidGenerator.ReplacePlaceholders(preScid, ScidGenerator.ComputeScid(preScid));
+        var genesis = LogEntrySerializer.DeserializeEntry(withScid) with
+        {
+            VersionId = $"1-{ScidGenerator.ComputeEntryHash(withScid)}"
+        };
+        return genesis with { Proof = [await SignEntryAsync(genesis, signer)] };
+    }
+
+    private static async Task<LogEntry> AppendIssue158ImportedEntryAsync(
+        LogEntry previous, LogEntryParameters parameters, ISigner signer)
+    {
+        var next = new LogEntry
+        {
+            VersionId = previous.VersionId,
+            VersionTime = previous.VersionTime.AddSeconds(1),
+            Parameters = parameters,
+            State = previous.State
+        };
+        var hash = ScidGenerator.ComputeEntryHash(LogEntrySerializer.SerializeWithoutProof(next));
+        next = next with { VersionId = $"{previous.VersionNumber + 1}-{hash}" };
+        return next with { Proof = [await SignEntryAsync(next, signer)] };
+    }
+
+    #endregion
 }

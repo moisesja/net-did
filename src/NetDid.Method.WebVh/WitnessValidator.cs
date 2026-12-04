@@ -89,8 +89,8 @@ internal sealed class WitnessValidator
 
     /// <summary>
     /// Creates the proof index and crypto ledger for one resolution. The caller keeps this
-    /// session across every validation pass performed by that resolution (historical prefix and
-    /// deactivation tail), so the advertised budget cannot silently reset between passes.
+    /// session across every validation pass performed by that resolution, so the advertised
+    /// budget cannot silently reset between selected-prefix, cumulative, and metadata checks.
     /// </summary>
     internal VerificationSession CreateSession(
         WitnessFile witnessFile,
@@ -98,15 +98,18 @@ internal sealed class WitnessValidator
         => new(witnessFile, _maxProofVerifications, ct);
 
     /// <summary>
-    /// Validates one chain range using a caller-owned resolution session. Coverage state is local
-    /// to this range, while proof verdicts and the remaining cryptographic budget are shared.
+    /// Validates policy obligations up to the requested index. The caller may supply a higher
+    /// index for proof candidates, limited to controller-validated entries of the same chain.
+    /// Proof verdicts and the remaining cryptographic budget are shared across passes.
     /// </summary>
     internal async Task<bool> ValidateAllWitnessesAsync(
         VerificationSession session,
         IReadOnlyList<LogEntry> entries,
         int upToIndex,
         IReadOnlyList<LogEntryParameters> perEntryParams,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        int fromIndex = 0,
+        int? proofsThroughIndex = null)
     {
         ArgumentNullException.ThrowIfNull(session);
 
@@ -117,7 +120,7 @@ internal sealed class WitnessValidator
         var policiesByConfig =
             new Dictionary<WitnessConfig, PolicyRequirement>(ReferenceEqualityComparer.Instance);
 
-        for (int i = 0; i <= upToIndex; i++)
+        for (int i = fromIndex; i <= upToIndex; i++)
         {
             ct.ThrowIfCancellationRequested();
             var witnessConfig = GetAuthorizingWitnessConfig(perEntryParams, i);
@@ -164,7 +167,7 @@ internal sealed class WitnessValidator
         // Index relevant candidates once in descending version order. A signer's cursor only
         // advances, so every proof is inspected at most once regardless of entry count. The O(1)
         // signerStates lookup replaces the old proof x configured-witness FirstOrDefault scan.
-        for (int j = upToIndex; j >= 0; j--)
+        for (int j = proofsThroughIndex ?? upToIndex; j >= fromIndex; j--)
         {
             ct.ThrowIfCancellationRequested();
             var entry = entries[j];
@@ -176,14 +179,7 @@ internal sealed class WitnessValidator
             foreach (var proof in proofs)
             {
                 ct.ThrowIfCancellationRequested();
-                if (!string.Equals(
-                        proof.Value.ProofPurpose, "assertionMethod", StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                var declaredSigner = WebVhProofVerifier.ExtractWitnessDidKeyMultibase(
-                    proof.Value.VerificationMethod);
+                var declaredSigner = ExtractApprovalSigner(proof);
                 if (declaredSigner is null
                     || !signerStates.TryGetValue(declaredSigner, out var signerState))
                 {
@@ -221,6 +217,11 @@ internal sealed class WitnessValidator
         return true;
     }
 
+    private static string? ExtractApprovalSigner(IndexedProof proof)
+        => string.Equals(proof.Value.ProofPurpose, "assertionMethod", StringComparison.Ordinal)
+            ? WebVhProofVerifier.ExtractWitnessDidKeyMultibase(proof.Value.VerificationMethod)
+            : null;
+
     /// <summary>
     /// Returns whether any entry through <paramref name="upToIndex"/> is governed by a positive
     /// witness threshold. Genesis and the first activation are governed by their declared
@@ -228,16 +229,20 @@ internal sealed class WitnessValidator
     /// transition that replaces or disables it.
     /// </summary>
     internal static bool RequiresWitness(
-        IReadOnlyList<LogEntryParameters> perEntryParams,
-        int upToIndex)
+        IReadOnlyList<LogEntryParameters> perEntryParams, int upToIndex, CancellationToken ct = default)
+        => FindFirstWitnessRequiredIndex(perEntryParams, upToIndex, ct, fromIndex: 0) is not null;
+
+    internal static int? FindFirstWitnessRequiredIndex(
+        IReadOnlyList<LogEntryParameters> perEntryParams, int upToIndex, CancellationToken ct, int fromIndex)
     {
-        for (int i = 0; i <= upToIndex; i++)
+        for (var index = fromIndex; index <= upToIndex; index++)
         {
-            if (GetAuthorizingWitnessConfig(perEntryParams, i) is { Threshold: > 0 })
-                return true;
+            ct.ThrowIfCancellationRequested();
+            if (GetAuthorizingWitnessConfig(perEntryParams, index) is { Threshold: > 0 })
+                return index;
         }
 
-        return false;
+        return null;
     }
 
     private async Task<bool> HasApprovalAtOrAfterAsync(
@@ -435,7 +440,7 @@ internal sealed class WitnessValidator
 
     /// <summary>
     /// Resolution-local witness state. The index is immutable after construction; verdicts and
-    /// the remaining budget are deliberately shared across prefix and deactivation-tail passes.
+    /// the remaining budget are deliberately shared across selected-prefix and metadata-tail passes.
     /// Indexed proofs are bound to exactly one filed versionId, so reference-keyed verdicts cannot
     /// cross signed documents.
     /// </summary>

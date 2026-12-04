@@ -51,9 +51,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   numeric `versionNumber`, a DIF interoperability extension beyond did:webvh v1.0 metadata. The
   current DID Resolution draft permits numbers, while DID Core 1.0 §7.3 excluded them. Both properties
   are populated at creation and on resolution, including historical resolution.
+- **Behavior change: effective did:webvh metadata** (issue #158). Resolution and full-document
+  dereferencing now expose `watchers` and `witness` from the last valid log entry, including for
+  historical queries. The selected version supplies `ttl`, `portable`, and the document. Verified
+  later deactivation also appears in historical metadata. TTL and the witness threshold use
+  decimal strings. The portability flag represents controller policy. Relocation remains unsupported.
 
 ### Fixed
 
+- **Behavior change: did:webvh cumulative witness proofs** (issue #158). Historical reads and
+  current metadata can use proofs on later published, controller-validated entries of the same
+  DID. This supports witness files that retain only the latest proof for each witness, even when
+  the log head still lacks its threshold. Returned documents and included artifacts still end
+  at the requested version.
+- **Behavior change: did:webvh parameter validation** (issue #158). Resolve, Update, and Deactivate
+  validate non-negative TTL and require `portable: true` to appear only at genesis. Update
+  validates the same TTL constraint before signing. The supported log TTL range is 0 through
+  2,147,483,647 seconds. Omission inherits the previous TTL or the method default. Explicit
+  legacy `null` is rejected.
 - **Behavior change: did:webvh genesis timestamp** (issue #138). Create and successful
   resolution of genesis return `updated` equal to `created`, following the
   [did:webvh v1.0 example](https://identity.foundation/didwebvh/v1.0/#read-resolve).

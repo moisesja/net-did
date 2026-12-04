@@ -734,7 +734,36 @@ and excluded by DID Core 1.0 §7.3. Creation also returns both properties for ge
 [W3C DID Resolution](https://www.w3.org/TR/did-resolution/#metadata-structure),
 [DID Core 1.0](https://www.w3.org/TR/did-1.0/#metadata-structure)
 
-Resolution fetches the `did.jsonl` log over HTTPS, validates the hash chain and Data Integrity Proofs, and returns the latest DID Document. The resolved view materializes did:webvh's implicit `#files` (`relativeRef`) and `#whois` (`LinkedVerifiablePresentation`) services when absent; controller-defined relative or absolute service ids take precedence. For a root DID their default endpoints are `https://example.com/` and `https://example.com/whois.vp`; deployment-path DIDs place them beside `did.jsonl`, without a `.well-known` segment.
+Resolution and full-document dereferencing return `watchers` and `witness` from the last
+verified log entry, including on historical reads. A verified later deactivation is also
+reflected in historical metadata. The document, version identifiers, timestamps, `ttl`, and
+`portable` describe the requested version. Historical selection and current metadata can both
+use cumulative witness proofs filed on later published entries on the same controller-validated
+chain. Watchers default to `[]`, witness configuration to `{}`, TTL to `"3600"`, and portability
+to `false`. An active witness policy contains a decimal-string `threshold` and a `witnesses`
+array of objects with an `id`. Create returns the authored genesis identity and timestamps
+because witness proofs can be published separately.
+[did:webvh v1.0 metadata](https://identity.foundation/didwebvh/v1.0/#read-resolve)
+
+Log TTL accepts integers from 0 through 2,147,483,647 seconds. Omitting TTL inherits it from the
+previous version or defaults to 3,600 at genesis. Legacy explicit `null` is rejected. The decimal
+string conveys the signed cache guidance at the selected version. Current metadata can change
+between historical reads, and NetDid's cache configuration controls when it refreshes. The
+portability flag describes the signed log policy. Relocation remains unsupported.
+[RFC 2181 §8](https://www.rfc-editor.org/rfc/rfc2181#section-8)
+
+Resolution fetches the `did.jsonl` log over HTTPS and validates the hash chain and Data Integrity
+Proofs. An unversioned read returns the latest DID Document. The resolved view materializes
+did:webvh's implicit `#files` (`relativeRef`) and `#whois` (`LinkedVerifiablePresentation`) services
+when absent. Controller-defined relative or absolute service IDs take precedence. For a root DID
+the default endpoints are `https://example.com/` and `https://example.com/whois.vp`. Deployment-path
+DIDs place them beside `did.jsonl`, without a `.well-known` segment.
+
+A historical read can also fetch `did-witness.json` from the same location when later entries
+require witness proofs. When the file is unavailable and only the later metadata needs it,
+resolution uses the last verified metadata. One witness fetch and verification budget serve
+both historical selection and current metadata.
+[did:webvh v1.0 witness verification](https://identity.foundation/didwebvh/v1.0/#verifying-witness-proofs-during-resolution)
 
 `DefaultDidUrlDereferencer` uses those services for bare paths. It returns the constructed external URL as `text/uri-list` for the caller to retrieve; Core does not fetch or validate external resource bytes:
 
@@ -776,9 +805,9 @@ separator. Create and Update validate the location before signing. An already pu
 fails the new rules requires a newly created conforming DID because the log and SCID bind the
 original location. Richer resolution error details are tracked in #123.
 
-Resolution enforces did:webvh's per-entry SCID identity: the SCID segment of every validated entry's `state.id` must match the DID's SCID (only host/path may differ under portability). A signed log whose genesis or an intermediate entry claims a foreign SCID, or omits `state.id`, is rejected as `invalidDidLog`; historical resolution validates only the prefix through the selected version.
+Resolution enforces did:webvh's per-entry SCID identity: the SCID segment of every validated entry's `state.id` must match the DID's SCID (only host/path may differ under portability). A signed log whose genesis or an intermediate entry claims a foreign SCID, or omits `state.id`, is rejected as `invalidDidLog`; historical resolution requires the selected prefix to pass controller validation independently. Witness proofs on later controller-validated entries can approve it.
 
-Verification work per entry is bounded by a controller-proof limit (default 8). Witness validation builds one resolution-local index and crypto ledger, validates each repeated effective policy object once, uses indexed signer membership and monotonic coverage cursors, and materializes only the selected `previousProof` closure rather than rescanning its entire version bucket. Cancellation is observed between the bounded JSON/JCS operations and throughout library-owned collection loops. The witness-verification limit (default 1024) is shared across the requested-prefix and deactivation-tail passes of one resolution; `previousProof` dependencies are charged for every actual pipeline verification. Direct consumers configure both limits with `new DidWebVhMethod(client, logger: null, maxControllerProofsPerEntry: 16, maxWitnessProofVerifications: 2048)`; DI consumers use `builder.AddDidWebVh(httpClientOptions: null, maxControllerProofsPerEntry: 16, maxWitnessProofVerifications: 2048)`. Existing constructor and registration signatures remain source- and binary-compatible and retain the default witness budget. Raising either limit increases attacker-controlled canonicalization or signature work. With `DidResolutionOptions.IncludeLog`, latest resolution exposes the fully validated log, while historical resolution exposes only the validated prefix through the selected version.
+Verification work per entry is bounded by a controller-proof limit (default 8). Witness validation builds one resolution-local index and crypto ledger, validates each repeated effective policy object once, uses indexed signer membership and monotonic coverage cursors, and materializes only the selected `previousProof` closure rather than rescanning its entire version bucket. Cancellation is observed between the bounded JSON/JCS operations and throughout library-owned collection loops. The witness-verification limit (default 1024) is shared across the selected-prefix and metadata-tail passes of one resolution; `previousProof` dependencies are charged for every actual pipeline verification. Direct consumers configure both limits with `new DidWebVhMethod(client, logger: null, maxControllerProofsPerEntry: 16, maxWitnessProofVerifications: 2048)`; DI consumers use `builder.AddDidWebVh(httpClientOptions: null, maxControllerProofsPerEntry: 16, maxWitnessProofVerifications: 2048)`. Existing constructor and registration signatures remain source- and binary-compatible and retain the default witness budget. Raising either limit increases attacker-controlled canonicalization or signature work. With `DidResolutionOptions.IncludeLog`, latest resolution exposes the fully validated log, while historical resolution exposes only the validated prefix through the selected version.
 
 NetDid authors whole-second `versionTime`s and never authors future time (a conservative writer policy that guarantees did:webvh's requirement that the entry timestamp be the retrieval time or before): Create truncates the current UTC instant, and a same-second Update/Deactivate *waits* for the next whole second after the previous entry to arrive before stamping it (~1 write/second sustained). One monotonic deadline bounds the aggregate authoring wait at 2 seconds even if UTC stalls or moves backward. If the next strictly increasing whole-second timestamp cannot be reached within that aggregate budget, Update and Deactivate fail with `ArgumentException`; retry after the local clock advances — appending past a future-dated head without authoring future time is impossible, so an honest failure replaces a false success. On the read side, as did:webvh v1.0 requires, any validated entry whose `versionTime` is more than 5 minutes ahead of the resolver's current time fails resolution with `invalidDidLog`; Update and Deactivate reject such a supplied log with `LogChainValidationException` (a head at most 5 minutes ahead is a valid log; if the next whole second after it is beyond the 2-second wait, it cannot be appended to yet and keeps the `ArgumentException` above). A `versionId`/`versionTime` resolution of an earlier valid entry still succeeds below a future-dated tail but does not assert a deactivation found only in that tail. Keep writer and resolver clocks synchronized: a resolver whose clock runs more than 5 minutes slow rejects freshly updated DIDs until it catches up, and a writer whose clock runs fast publishes entries that correctly clocked resolvers reject until real time reaches them ("never authors future time" is relative to the writer's own clock). Appending cannot repair such a log, because every later entry must be strictly later; wait, or republish the log without the rejected entries. For NetDid-authored logs, the whole-second metadata fields preserve the exact timestamps of their corresponding entries. Logs imported from implementations that author fractional `versionTime`s keep full-precision reading and selection; for those logs `created`/`updated` are informational only — use `versionTime`/`versionId` as version selectors, and never feed a serialized `updated` back as a `?versionTime=` query.
 

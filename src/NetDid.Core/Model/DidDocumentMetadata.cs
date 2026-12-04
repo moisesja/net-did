@@ -50,6 +50,22 @@ public sealed record DidDocumentMetadata
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? VersionNumber { get; init; }
 
+    /// <summary>Watcher endpoints from the last valid did:webvh log entry.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? Watchers { get; init; }
+
+    /// <summary>Cache duration guidance in seconds for the selected did:webvh version, as a decimal string.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Ttl { get; init; }
+
+    /// <summary>The signed portability setting of the selected did:webvh version.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Portable { get; init; }
+
+    /// <summary>Effective witness policy at the last valid did:webvh log entry.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DidWebVhWitnessMetadata? Witness { get; init; }
+
     public string? NextVersionId { get; init; }
     public string? NextUpdate { get; init; }
     public IReadOnlyList<string>? EquivalentId { get; init; }
@@ -74,6 +90,10 @@ public sealed record DidDocumentMetadata
             dict["versionTime"] = FractionalUtcDateTimeOffsetJsonConverter.Format(VersionTime.Value);
         if (Scid is not null) dict["scid"] = Scid;
         if (VersionNumber.HasValue) dict["versionNumber"] = VersionNumber.Value;
+        if (Watchers is not null) dict["watchers"] = Watchers;
+        if (Ttl is not null) dict["ttl"] = Ttl;
+        if (Portable.HasValue) dict["portable"] = Portable.Value;
+        if (Witness is not null) dict["witness"] = Witness.ToPropertyDictionary();
         if (NextVersionId is not null) dict["nextVersionId"] = NextVersionId;
         if (NextUpdate is not null) dict["nextUpdate"] = NextUpdate;
         if (EquivalentId is not null) dict["equivalentId"] = EquivalentId;

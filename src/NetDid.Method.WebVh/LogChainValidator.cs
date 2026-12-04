@@ -1,6 +1,8 @@
 using System.Globalization;
+using System.Text.Json;
 using DataProofsDotnet;
 using DataProofsDotnet.DataIntegrity;
+using NetCid;
 using NetCrypto;
 using NetDid.Core.Exceptions;
 using NetDid.Method.WebVh.Model;
@@ -74,7 +76,7 @@ internal sealed class LogChainValidator
     /// passes in one operation must pass the same observation to each.
     /// Throws LogChainValidationException on failure.
     /// </summary>
-    public async Task<IReadOnlyList<LogEntryParameters>> ValidateChainWithPerEntryParamsAsync(
+    public async Task<List<LogEntryParameters>> ValidateChainWithPerEntryParamsAsync(
         IReadOnlyList<LogEntry> entries, int upToCount, DateTimeOffset now,
         CancellationToken ct = default)
     {
@@ -98,35 +100,55 @@ internal sealed class LogChainValidator
         var scid = genesis.Parameters.Scid!;
         ValidateStateScidConsistency(genesis, scid, 1);
 
-        var effectiveParams = genesis.Parameters;
-        result.Add(effectiveParams);
-
-        // Validate subsequent entries
-        for (int i = 1; i < count; i++)
-        {
-            var previous = entries[i - 1];
-            var current = entries[i];
-
-            ValidateStateScidConsistency(current, scid, i + 1);
-            ValidateVersionTimeNotInFuture(current.VersionTime, now, i + 1);
-            await ValidateSubsequentEntryAsync(current, previous, effectiveParams, i + 1, ct);
-
-            // Merge parameters for the next iteration
-            effectiveParams = current.Parameters.MergeWith(effectiveParams);
-            result.Add(effectiveParams);
-        }
-
+        result.Add(genesis.Parameters);
+        await ValidateRemainingEntriesAsync(entries, count, now, result, ct);
         return result;
+    }
+
+    /// <summary>Extends a validated prefix and reports the ordinal of the first failed entry, if any.</summary>
+    internal async Task<int?> ExtendValidPrefixAsync(
+        IReadOnlyList<LogEntry> entries, string did, DateTimeOffset now,
+        List<LogEntryParameters> validatedParameters, CancellationToken ct)
+    {
+        try
+        {
+            await ValidateRemainingEntriesAsync(entries, entries.Count, now, validatedParameters, ct, did);
+            return null;
+        }
+        catch (LogChainValidationException ex)
+        {
+            // Parameters are appended only after validation succeeds. Only consecutively
+            // validated entries can supply witness evidence or later metadata.
+            return ex.FailedAtVersion;
+        }
+    }
+
+    private async Task ValidateRemainingEntriesAsync(
+        IReadOnlyList<LogEntry> entries, int count, DateTimeOffset now,
+        List<LogEntryParameters> validatedParameters, CancellationToken ct, string? requiredDid = null)
+    {
+        var scid = entries[0].Parameters.Scid!;
+        for (var index = validatedParameters.Count; index < count; index++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var current = entries[index];
+            if (requiredDid is not null && !string.Equals(current.State.Id.Value, requiredDid, StringComparison.Ordinal))
+                throw new LogChainValidationException(index + 1, "Historical metadata requires the same DID.");
+
+            var previousParameters = validatedParameters[^1];
+            ValidateStateScidConsistency(current, scid, index + 1);
+            ValidateVersionTimeNotInFuture(current.VersionTime, now, index + 1);
+            await ValidateSubsequentEntryAsync(current, entries[index - 1], previousParameters, index + 1, ct);
+            validatedParameters.Add(current.Parameters.MergeWith(previousParameters));
+        }
     }
 
     private async Task ValidateGenesisEntryAsync(LogEntry genesis, CancellationToken ct)
     {
-        // Version number must be 1
-        if (genesis.VersionNumber != 1)
-            throw new LogChainValidationException(1,
-                $"Genesis entry version must be 1, got {genesis.VersionNumber}.");
+        ValidateVersionNumber(genesis, 1);
 
         ValidateWitnessPolicy(genesis.Parameters.Witness, 1);
+        ValidateTtl(genesis.Parameters.Ttl, 1);
         if (genesis.Parameters.Watchers is { } genesisWatchers)
             ValidateWatchers(genesisWatchers, 1);
 
@@ -148,7 +170,7 @@ internal sealed class LogChainValidator
         var scid = genesis.Parameters.Scid;
         var entryJsonForHashing = LogEntrySerializer.SerializeWithoutProof(genesis, scid);
 
-        var computedEntryHash = ScidGenerator.ComputeEntryHash(entryJsonForHashing);
+        var computedEntryHash = ComputeEntryHash(entryJsonForHashing, 1);
         if (computedEntryHash != genesis.EntryHash)
             throw new LogChainValidationException(1,
                 "Genesis entry hash does not match computed hash.");
@@ -185,12 +207,13 @@ internal sealed class LogChainValidator
                 $"Cannot append entries after deactivation (version {expectedVersion}).");
 
         // Version number must increment
-        if (current.VersionNumber != expectedVersion)
-            throw new LogChainValidationException(expectedVersion,
-                $"Expected version {expectedVersion}, got {current.VersionNumber}.");
+        ValidateVersionNumber(current, expectedVersion);
 
         ValidateVersionTime(previous.VersionTime, current.VersionTime, expectedVersion);
         ValidateWitnessPolicy(current.Parameters.Witness, expectedVersion);
+        ValidateTtl(current.Parameters.Ttl, expectedVersion);
+        if (current.Parameters.Portable == true)
+            throw new LogChainValidationException(expectedVersion, "Only genesis can set portable to true.");
         if (current.Parameters.Watchers is { } currentWatchers)
             ValidateWatchers(currentWatchers, expectedVersion);
 
@@ -206,7 +229,7 @@ internal sealed class LogChainValidator
         var entryJsonWithoutProof = LogEntrySerializer.SerializeWithoutProof(
             current,
             previous.VersionId);
-        var computedHash = ScidGenerator.ComputeEntryHash(entryJsonWithoutProof);
+        var computedHash = ComputeEntryHash(entryJsonWithoutProof, expectedVersion);
 
         if (computedHash != current.EntryHash)
             throw new LogChainValidationException(expectedVersion,
@@ -431,6 +454,38 @@ internal sealed class LogChainValidator
                     $"updateKeys at version {version} contains a value that is not a valid " +
                     "Ed25519 Multikey.");
         }
+    }
+
+    private static void ValidateVersionNumber(LogEntry entry, int expectedVersion)
+    {
+        var versionId = entry.VersionId.AsSpan();
+        var separator = versionId.IndexOf('-');
+        if (separator <= 0 || !int.TryParse(versionId[..separator],
+                NumberStyles.None, CultureInfo.InvariantCulture, out var version)
+            || version != expectedVersion)
+        {
+            throw new LogChainValidationException(expectedVersion,
+                $"The log entry must have version number {expectedVersion}.");
+        }
+    }
+
+    private static string ComputeEntryHash(string entryJson, int version)
+    {
+        try
+        {
+            return ScidGenerator.ComputeEntryHash(entryJson);
+        }
+        catch (Exception ex) when (ex is JcsFormatException or JsonException)
+        {
+            throw new LogChainValidationException(version,
+                "The log entry could not be canonicalized for hash validation.");
+        }
+    }
+
+    internal static void ValidateTtl(int? ttl, int version)
+    {
+        if (ttl is < 0)
+            throw new LogChainValidationException(version, "did:webvh TTL must be non-negative.");
     }
 
     /// <summary>Validates watcher endpoints as absolute HTTP(S) URLs.</summary>
