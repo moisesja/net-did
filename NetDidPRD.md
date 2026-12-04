@@ -1267,7 +1267,7 @@ well-known placeholder string (`{SCID}`) that stands in for the real SCID during
    SCID-bearing values and verify the SCID. The SCID and genesis entry hash MUST NOT be conflated.
 5. For every validated entry, genesis included, require `versionTime` to be no more than 5 minutes ahead of the resolver's current time, observed once per resolution (issue #131; see the timestamp rules above). For each subsequent entry: require `versionTime` to be strictly later than the previous entry, validate **every** supplied controller proof (required type/cryptosuite/purpose, valid signature, signer verbatim in the active `updateKeys` — one authorized signer authorizes the entry, but any invalid or unauthorized extra proof invalidates it; see §7.4), verify the hash chain links to the previous entry, and verify parameter constraints (pre-rotation key commitments and witness policy shape). The same universal proof rule applies to the genesis entry against its own declared `updateKeys`.
 6. **Bind the DID's self-certifying SCID to the genesis (issue #82).** The SCID segment of the requested DID string MUST equal the genesis entry's SCID (`entries[0].Parameters.Scid`, already proven equal to the recomputed genesis hash by step 4). The target entry's `state.id` (an author-controlled field) matching `did` is necessary but **not** sufficient: without the SCID check, a host/CDN/MITM adversary can serve a self-consistent genesis signed by their own key with `state.id` set to the victim's DID and impersonate it, collapsing did:webvh's security to plain did:web. Reject with `invalidDidLog` on mismatch.
-   - **Per-entry SCID identity (issue #101).** did:webvh v1.0 additionally requires the SCID segment of `state.id` to be byte-for-byte identical to `parameters.scid` **for every entry, not just the first**, "independently of whether portability is enabled" — only the host/path portion may change under portability. `LogChainValidator` enforces this for the genesis and every subsequent validated entry (an entry whose `state.id` carries a foreign SCID, is not a `did:webvh` DID, or omits `state.id` fails chain validation → `invalidDidLog`). Historical resolution requires the selected prefix to validate independently of later parsed entries (step 9). Validation may continue for current metadata. Latest resolution requires validation of the full chain.
+   - **Per-entry SCID identity (issue #101).** did:webvh v1.0 additionally requires the SCID segment of `state.id` to be byte-for-byte identical to `parameters.scid` **for every entry, not just the first**, "independently of whether portability is enabled" — only the host/path portion may change under portability. `LogChainValidator` enforces this for the genesis and every subsequent validated entry (an entry whose `state.id` carries a foreign SCID, is not a `did:webvh` DID, or omits `state.id` fails chain validation → `invalidDidLog`). Historical resolution requires the selected prefix to pass controller validation independently (step 9). Later controller-validated entries can supply cumulative witness proof for the selected version and contribute current metadata. Latest resolution requires validation of the full chain.
 7. Validate every explicitly declared witness policy before it can take effect, at genesis and on every later transition. The disabling form is the empty object `{}`. A configured policy MUST contain both `threshold` and a non-empty `witnesses` list; `threshold` MUST be in the inclusive range `1..count(distinct witness ids)`; every id MUST already be Unicode NFC-normalized, MUST be unique under ordinal comparison in that canonical form, MUST be a bare `did:key` DID, and MUST encode an Ed25519 key compatible with `eddsa-jcs-2022`. Missing fields, duplicate or non-canonical ids, zero/negative/out-of-range thresholds, malformed keys, and unsupported key types invalidate the log rather than being coerced to “no witnesses.”
 8. Determine the witness authority for every entry. Genesis is governed by the witness policy it declares. The first later entry that changes from no active witnesses to a configured policy is immediately governed by that new policy and MUST itself be witnessed. Once a policy is active, it governs the entry that lowers, removes, or replaces it, and the replacement takes effect only after that entry is published. If any entry through the requested version requires witnessing, fetch `did-witness.json` and validate cumulative witness coverage against those authorizing policies. `did-witness.json` is a JSON array of `{ "versionId": ..., "proof": [...] }` entries (the member is `proof`, singular, per did:webvh v1.0 — issue #135), parsed strictly: UTF-8, duplicate JSON members rejected, and a parse failure is logged with its reason before resolution reports `witnessValidationFailed`.
 
@@ -1314,20 +1314,31 @@ well-known placeholder string (`{SCID}`) that stands in for the real SCID during
    JSON serialization follows the caller's naming policy. The metadata dictionary uses camelCase.
    [did:webvh v1.0 Read (Resolve)](https://identity.foundation/didwebvh/v1.0/#read-resolve)
 
-   For a historical query, the selected prefix must satisfy controller and witness validation
-   independently. Resolution extends through later parsed, controller-validated entries for the same
-   DID and uses the latest prefix whose witness obligations are met. Later cumulative witness
-   proofs can cover earlier versions, and all checks share the selected prefix's verification
-   budget. If a later witness file is unavailable or a parsed tail fails validation, return the
-   last verified parameters. Caller cancellation propagates. A verified later deactivation marks
-   historical metadata and retains the historically selected DID document. Signed log parameters
-   keep their original representation. [did:webvh v1.0 Read (Resolve)](https://identity.foundation/didwebvh/v1.0/#read-resolve)
+   For a historical query, the selected prefix must satisfy all controller and witness
+   obligations through the requested entry. The resolver first validates controller entries
+   through the same-DID published tail, stopping on the first invalid entry. It first uses
+   witness evidence on or before the selected entry to preserve the proof budget for a version
+   that can already be authenticated. If needed, verified later proofs on that controller-valid
+   prefix can satisfy the selected entry's earlier obligations. Proofs on unpublished or
+   controller-invalid entries contribute no evidence. One witness file, session and verification
+   budget serve the selected version and the later metadata check.
+   [did:webvh v1.0 witness verification](https://identity.foundation/didwebvh/v1.0/#verifying-witness-proofs-during-resolution)
+
+   Current historical metadata comes from the latest prefix whose controller and witness
+   obligations are verified. It can require a witness file fetch even when the requested version
+   has no witnesses. If an optional file is unavailable or a parsed tail fails validation, use
+   the last verified metadata. Caller cancellation propagates. A verified later deactivation
+   marks historical metadata and retains the selected document. Included log artifacts still end
+   at the selected entry. Signed log parameters keep their original representation.
+   [did:webvh v1.0 Read (Resolve)](https://identity.foundation/didwebvh/v1.0/#read-resolve)
 
    Only genesis may set `portable: true`. Resolve, Update, and Deactivate validate this rule and
    require non-negative TTL. Update applies the same TTL check before signing. The log TTL
    accepts values up to 2,147,483,647 seconds. Omission inherits the prior TTL or uses 3,600
    at genesis. The parser rejects explicit legacy `null`. The value `"0"` conveys the
-   controller's no-cache guidance. NetDid's cache policy is configured independently.
+   controller's no-cache guidance. Historical TTL reports the signed cache guidance at the
+   selected version. The current fields can change between historical reads, and NetDid's
+   independent cache policy controls when it refreshes.
    [RFC 2181 §8](https://www.rfc-editor.org/rfc/rfc2181#section-8)
 
    Resolution uses the genesis timestamp for `created` and the selected validated entry's
@@ -1353,8 +1364,8 @@ well-known placeholder string (`{SCID}`) that stands in for the real SCID during
    `Artifacts["did.jsonl"]` (UTF-8 JSONL) and `Artifacts["log.entries"]`
    (`IReadOnlyList<LogEntry>`). Latest resolution returns the complete fetched log after complete
    validation. A successfully selected historical `versionId`/`versionTime` resolution returns only
-   the exact raw and parsed prefix through the selected entry; later entries are not resolution
-   evidence and MUST NOT be exposed in those artifacts.
+   the exact raw and parsed prefix through the selected entry. Later entries MUST NOT be exposed
+   in those artifacts.
 
 #### Witness weight compatibility and migration
 
