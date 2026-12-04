@@ -137,6 +137,10 @@ var result = await didKey.CreateAsync(new DidKeyCreateOptions
 // authentication: no (BBS+ not suitable for challenge-response auth)
 ```
 
+Creating or resolving BLS12-381 `did:key`, `did:peer:0`, and `did:peer:2` identifiers requires
+NetCrypto's native blst library. An invalid embedded BLS key returns `invalidDid` during resolution.
+A failure to load or initialize blst returns `internalError`.
+
 ### Supported key types
 
 | Key Type | Multicodec | VM Relationships |

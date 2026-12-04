@@ -57,20 +57,125 @@ public class DidPeerMethodTests
         resolved.DidDocument!.VerificationMethod.Should().HaveCount(1);
     }
 
-    [Fact]
-    public async Task Numalgo0_WithExistingKey()
+    [Theory]
+    [InlineData(KeyType.Ed25519)]
+    [InlineData(KeyType.Bls12381G1)]
+    [InlineData(KeyType.Bls12381G2)]
+    public async Task Numalgo0_WithExistingKey(KeyType keyType)
     {
-        var keyPair = _keyGen.Generate(KeyType.Ed25519);
-        var signer = new KeyPairSigner(keyPair, _crypto);
+        using var signer = new KeyPairSigner(_keyGen.Generate(keyType), _crypto);
 
         var result = await _method.CreateAsync(new DidPeerCreateOptions
         {
             Numalgo = PeerNumalgo.Zero,
-            InceptionKeyType = KeyType.Ed25519,
+            InceptionKeyType = keyType,
             ExistingKey = signer
         });
 
         result.Did.Value.Should().StartWith("did:peer:0z");
+
+        var resolved = await _method.ResolveAsync(result.Did.Value);
+        resolved.ResolutionMetadata.Error.Should().BeNull();
+        resolved.DidDocument!.VerificationMethod![0].PublicKeyMultibase.Should().Be(signer.MultibasePublicKey);
+    }
+
+    [Fact]
+    public async Task Numalgo0_WithValidUncompressedP256_NormalizesToSameDid()
+    {
+        using var key = _keyGen.Generate(KeyType.P256);
+        using var signer = new KeyPairSigner(new KeyPair
+        {
+            KeyType = key.KeyType,
+            PublicKey = key.KeyType.ToUncompressed(key.PublicKey),
+            PrivateKey = new byte[32]
+        }, _crypto);
+
+        var created = await _method.CreateAsync(new DidPeerCreateOptions
+        {
+            Numalgo = PeerNumalgo.Zero,
+            ExistingKey = signer
+        });
+
+        created.Did.Value.Should().Be($"did:peer:0{key.MultibasePublicKey}");
+        var resolved = await _method.ResolveAsync(created.Did.Value);
+        resolved.ResolutionMetadata.Error.Should().BeNull();
+        resolved.DidDocument!.Id.Should().Be(created.Did);
+    }
+
+    [Theory]
+    [InlineData(KeyType.Ed25519, 5, 0, 0)]
+    [InlineData(KeyType.X25519, 5, 0, 0)]
+    [InlineData(KeyType.P256, 33, 0x02, 0xff)]
+    [InlineData(KeyType.P256, 65, 0x04, 0xff)]
+    [InlineData(KeyType.P384, 49, 0x02, 0xff)]
+    [InlineData(KeyType.P521, 67, 0x02, 0xff)]
+    [InlineData(KeyType.Secp256k1, 33, 0x02, 0xff)]
+    [InlineData(KeyType.Bls12381G1, 48, 0, 0)]
+    [InlineData(KeyType.Bls12381G1, 48, 0xc0, 0)]
+    [InlineData(KeyType.Bls12381G2, 95, 0xc0, 0)]
+    [InlineData(KeyType.Bls12381G2, 96, 0xc0, 0)]
+    [InlineData(KeyType.Bls12381G2, 96, 0x9f, 0xff)]
+    public async Task Numalgo0_WithInvalidExistingPublicKey_Throws(
+        KeyType keyType, int length, byte prefix, byte fill)
+    {
+        var publicKey = new byte[length];
+        Array.Fill(publicKey, fill);
+        publicKey[0] = prefix;
+
+        await AssertNumalgo0RejectsExistingPublicKey(keyType, publicKey);
+    }
+
+    [Fact]
+    public async Task Numalgo0_WithInvalidUncompressedP256Y_Throws()
+    {
+        using var validKey = _keyGen.Generate(KeyType.P256);
+        var publicKey = new byte[65];
+        publicKey[0] = 0x04;
+        validKey.PublicKey.AsSpan(1).CopyTo(publicKey.AsSpan(1));
+        publicKey.AsSpan(33).Fill(0xff);
+
+        await AssertNumalgo0RejectsExistingPublicKey(KeyType.P256, publicKey);
+    }
+
+    private async Task AssertNumalgo0RejectsExistingPublicKey(KeyType keyType, byte[] publicKey)
+    {
+        using var signer = new KeyPairSigner(new KeyPair
+        {
+            KeyType = keyType,
+            PublicKey = publicKey,
+            PrivateKey = new byte[32]
+        }, _crypto);
+
+        var exception = await Assert.ThrowsAsync<ArgumentException>("options", () => _method.CreateAsync(new DidPeerCreateOptions
+        {
+            Numalgo = PeerNumalgo.Zero,
+            ExistingKey = signer
+        }));
+        exception.Message.Should().Contain($"public key is invalid for {keyType}");
+    }
+
+    [Theory]
+    [InlineData(KeyType.X25519, 5, 0, 0)]
+    [InlineData(KeyType.P256, 33, 0x02, 0xff)]
+    [InlineData(KeyType.Bls12381G1, 48, 0xc0, 0)]
+    [InlineData(KeyType.Bls12381G2, 96, 0xc0, 0)]
+    [InlineData(KeyType.Bls12381G2, 96, 0x9f, 0xff)]
+    public async Task Resolve_EmbeddedInvalidPublicKey_ReturnsInvalidDid(
+        KeyType keyType, int length, byte prefix, byte fill)
+    {
+        var publicKey = new byte[length];
+        Array.Fill(publicKey, fill);
+        publicKey[0] = prefix;
+        var multibase = Multibase.Encode(Multicodec.Prefix(keyType.GetMulticodec(), publicKey),
+            MultibaseEncoding.Base58Btc);
+
+        foreach (var did in new[] { $"did:peer:0{multibase}", $"did:peer:2.A{multibase}" })
+        {
+            var result = await _method.ResolveAsync(did);
+
+            result.DidDocument.Should().BeNull();
+            result.ResolutionMetadata.Error.Should().Be("invalidDid", "{0} embeds an invalid public key", did);
+        }
     }
 
     // --- Numalgo 2 ---

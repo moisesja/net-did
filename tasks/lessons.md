@@ -1,5 +1,9 @@
 # Lessons
 
+- Treat creation and resolution as a pair for embedded public keys. Validate the original SEC1
+  point before compression discards its Y coordinate, and check the encoded length before minting
+  the DID. Cover invalid keys and native dependency failures through the public resolver.
+
 - When the user directs me to fix my own PR findings, own the implementation and verification
   through completion instead of creating another reviewer/fixer handoff. Rebaseline first:
   another session may already have pushed the fixes, in which case verify and finish those

@@ -573,6 +573,17 @@ for each method.
 | **BLS12-381 G1** | BBS (BLS)      | `0xea` (public)                     | BBS+ signature verification (short signatures). Used in did:key.                               |
 | **BLS12-381 G2** | BBS (BLS)      | `0xeb` (public)                     | BBS+ signing, selective disclosure, ZKPs. Primary curve for BBS+ credentials. Used in did:key. |
 
+`did:key` and `did:peer:0` creation check public-key lengths for every supported key type and
+validate NIST, secp256k1, and BLS12-381 points. Validation checks both coordinates of an
+uncompressed SEC1 point before compressing it for the DID. Malformed embedded keys in `did:key`,
+`did:peer:0`, and `did:peer:2` resolve as `invalidDid`.
+
+BLS12-381 public keys embedded in those DID forms must be canonical compressed points in the
+prime-order subgroup and must exclude the identity. Creation and resolution validate those keys
+through NetCrypto's native blst backend. The `Nethermind.Crypto.Bls` 1.0.5 package supplies blst
+for `linux-x64`, `linux-arm64`, `osx-x64`, `osx-arm64`, and `win-x64`. A dependency load or
+initialization failure during resolution returns `internalError` with a diagnostic message.
+
 ### 4.2 Key Generator Interface
 
 ```csharp
