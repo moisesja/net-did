@@ -36,11 +36,17 @@ public sealed record DidDocumentMetadata
     [JsonConverter(typeof(FractionalUtcDateTimeOffsetJsonConverter))]
     public DateTimeOffset? VersionTime { get; init; }
 
-    /// <summary>The verified self-certifying identifier of a resolved did:webvh DID.</summary>
+    // Omit unset method-specific properties without changing existing common metadata serialization.
+
+    /// <summary>The self-certifying identifier of a created or resolved did:webvh DID.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Scid { get; init; }
 
-    /// <summary>The one-based ordinal of the selected did:webvh log entry.</summary>
+    /// <summary>
+    /// The one-based ordinal of the did:webvh log entry. This non-normative metadata extension
+    /// uses a number for compatibility with DIF test vectors. The current DID Resolution draft
+    /// permits numbers in metadata, while DID Core 1.0 §7.3 excludes them.
+    /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? VersionNumber { get; init; }
 
