@@ -523,6 +523,27 @@ public class Issue116ResolutionErrorMappingTests
         ((string)result.ResolutionMetadata.AdditionalProperties!["message"]).Should().Contain("timed out");
     }
 
+    [Fact]
+    public async Task Issue160_CacheReadConsumesBudget_StopsBeforeChangedCall()
+    {
+        var clock = new DeferredDeadlineClock();
+        var rpc = Substitute.For<IEthereumRpcClient, IEthereumFinalityRpcClient>();
+        var finality = (IEthereumFinalityRpcClient)rpc;
+        finality.GetFinalizedBlockNumberAsync(default).ReturnsForAnyArgs(Task.FromResult<ulong?>(10));
+        rpc.CallAsync(default!, default!, default).ReturnsForAnyArgs("0x" + 0UL.ToString("x64"));
+        var cache = new EventHistoryCacheProbe(clock.AdvanceToDeadline);
+        var method = MakeDeadlineMethod(clock, rpc, cache: cache);
+
+        var result = await method.ResolveAsync($"did:ethr:sepolia:{Identity}");
+
+        await finality.ReceivedWithAnyArgs(1).GetFinalizedBlockNumberAsync(default);
+        cache.Reads.Should().Be(1);
+        await rpc.DidNotReceiveWithAnyArgs().CallAsync(default!, default!, default);
+        result.DidDocument.Should().BeNull();
+        result.ResolutionMetadata.Error.Should().Be("internalError");
+        ((string)result.ResolutionMetadata.AdditionalProperties!["message"]).Should().Contain("timed out");
+    }
+
     [Theory]
     [InlineData(1UL)]
     [InlineData(2UL)]
@@ -594,13 +615,14 @@ public class Issue116ResolutionErrorMappingTests
         return method;
     }
 
-    private sealed class EventHistoryCacheProbe : IEthrEventHistoryCache
+    private sealed class EventHistoryCacheProbe(Action? onRead = null) : IEthrEventHistoryCache
     {
         public int Reads { get; private set; }
 
         public bool TryGet(EthrEventHistoryCacheKey key, out CachedEthrEventHistory? history)
         {
             Reads++;
+            onRead?.Invoke();
             history = null;
             return false;
         }
@@ -692,31 +714,40 @@ public class Issue116ResolutionErrorMappingTests
     {
         // PR #122 round 4: the final log response has returned, but materializing it
         // outlives the deadline. There is no next history hop to catch the expiry.
-        const ulong block = 1;
+        await AssertSlowLogEnumerationStopsAsync(previousBlock: 0);
+    }
+
+    [Fact]
+    public async Task Issue160_NonterminalLogEnumerationPastDeadline_StopsBeforeNextHop()
+    {
+        await AssertSlowLogEnumerationStopsAsync(previousBlock: 1);
+    }
+
+    private static async Task AssertSlowLogEnumerationStopsAsync(ulong previousBlock)
+    {
+        const ulong latestBlock = 2;
         var clock = new DeferredDeadlineClock();
-        var getLogsCalls = 0;
         var rpc = Substitute.For<IEthereumRpcClient>();
         rpc.CallAsync(default!, default!, default)
-           .ReturnsForAnyArgs("0x" + block.ToString("x64"));
-        rpc.GetLogsAsync(default!, default).ReturnsForAnyArgs(_ =>
+           .ReturnsForAnyArgs("0x" + latestBlock.ToString("x64"));
+        rpc.GetLogsAsync(default!, default).ReturnsForAnyArgs(call =>
         {
-            Interlocked.Increment(ref getLogsCalls);
-            return Task.FromResult<IReadOnlyList<EthereumLogEntry>>(
-                new CallbackLogList(
-                    OwnerChangedLog(Identity, Identity, block, prev: 0),
-                    clock.AdvanceToDeadline));
+            var block = call.Arg<EthereumLogFilter>().FromBlock;
+            var log = OwnerChangedLog(Identity, Identity, block, block == latestBlock ? previousBlock : 0);
+            IReadOnlyList<EthereumLogEntry> logs = block == latestBlock
+                ? new CallbackLogList(log, clock.AdvanceToDeadline)
+                : [log];
+            return Task.FromResult(logs);
         });
         rpc.GetBlockTimestampAsync(default, default).ReturnsForAnyArgs(100UL);
-        var method = MakeMethod(rpc);
-        method.ResolutionDeadline = DeferredDeadlineClock.Budget;
-        method.ResolutionTimeProvider = clock;
+        var method = MakeDeadlineMethod(clock, rpc);
 
         var result = await method.ResolveAsync($"did:ethr:sepolia:{Identity}");
 
+        await rpc.ReceivedWithAnyArgs(1).GetLogsAsync(default!, default);
         await rpc.DidNotReceiveWithAnyArgs().GetBlockTimestampAsync(default, default);
         result.ResolutionMetadata.Error.Should().Be("internalError");
         result.DidDocument.Should().BeNull();
-        getLogsCalls.Should().Be(1);
     }
 
     [Fact]
