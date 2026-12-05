@@ -42,11 +42,14 @@ Four issues started in milestone `4.0.1`. On December 3, 2026, the maintainer mo
 - [x] Confirm GitHub CI passed on #162 revision `8d76fa4`.
 - [x] Confirm the maintainer merged [#162](https://github.com/moisesja/net-did/pull/162) at `4c8f07e`, closing #159.
 - [x] Sync [PR #163](https://github.com/moisesja/net-did/pull/163) to `main` at `e973a55`. The verified source tree and #160 patch are unchanged.
-- [ ] Complete #163 CI, external review, and the maintainer merge.
+- [x] Confirm #163 passed CI and the maintainer merged it at `239587c`, closing #160.
 
 ### Release and publication
 
-- [ ] Once issue PRs are in `main`, prepare the 4.1.0 branch, stamp `NetDidVersion` and the changelog, run the release verification gate, and open the release PR.
+- [x] Confirm all seven issue PRs merged and GitHub shows zero open issues in milestone 4.1.0.
+- [x] Prepare `chore/release-4.1.0` from `main` at `b75eb35`, set `NetDidVersion` to 4.1.0, and stamp the changelog for December 4, 2026.
+- [x] Run the Release gate, repeat local Anvil verification, and inspect the six NuGet packages at version 4.1.0.
+- [ ] Complete review and maintainer merge of the release PR.
 - [ ] After the release PR merges, verify the exact `main` commit and version, tag and push `v4.1.0`, watch publishing, and verify all six NuGet versions.
 
 ### Issue #35 verification
@@ -298,4 +301,23 @@ The maintainer explicitly included the pre-existing identifier defect. Update an
 - [x] Complete independent defensive review and the Release suite. The build had zero warnings or errors, and all 2,597 enabled tests passed, including 579 did:ethr and 233 W3C cases. Seven opt-in EVM tests skipped in the default run.
 - [x] Pass the five offline samples and all 18 tests in the separate local Anvil run. Update the PR verification and push `1a4982e`.
 - [x] Confirm CI passed on `1a4982e`. GitHub reports #163 is mergeable. [Passing CI run](https://github.com/moisesja/net-did/actions/runs/47456822516)
-- [ ] Complete external review and the maintainer merge of #163.
+- [x] Confirm the maintainer merged #163 at `239587c` on December 4, 2026, closing #160. [Merged PR](https://github.com/moisesja/net-did/pull/163)
+
+### Release candidate verification
+
+The release branch starts at `b75eb35`, which includes the merged #163 commit. The last published tag is `v4.0.0`, and `NetDidVersion` was 4.0.0 before the version stamp. The maintainer chose 4.1.0 for the added public metadata and version-selection APIs. The changelog records stricter handling of malformed identifiers and ambiguous queries.
+
+The Release build had zero warnings or errors. All five offline samples exited successfully. The default suite passed 2,597 tests. The separate opt-in Anvil run passed all 18 integration tests with zero skips. The pinned DIF report was byte-identical, including agreement for all 12 historical targets by ordinal and full version ID. The regenerated W3C report changed only its timestamp.
+
+| Suite | Passed | Skipped |
+| --- | ---: | ---: |
+| Core | 826 | 0 |
+| Key | 72 | 0 |
+| Peer | 135 | 0 |
+| WebVh | 713 | 0 |
+| Ethr | 579 | 0 |
+| Dependency injection | 28 | 0 |
+| W3C conformance | 233 | 0 |
+| Ethr integration gate | 11 | 7 |
+
+Inspected all six package and symbol archives. Every manifest declares its expected package ID and version 4.1.0. Intra-release dependencies also reference 4.1.0. The release PR and tag use the [release workflow](../.claude/skills/net-did-release/SKILL.md).
