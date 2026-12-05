@@ -268,26 +268,22 @@ public class Issue116ResolutionErrorMappingTests
         // PR #122 review: the deadline must bind the RETURNED task, not merely pass a
         // token — an injected client that ignores cancellation and never completes
         // must not hang resolution forever.
+        var clock = new DeferredDeadlineClock();
+        var pending = new TaskCompletionSource<string>();
         var rpc = Substitute.For<IEthereumRpcClient>();
-        rpc.CallAsync(default!, default!, default)
-           .ReturnsForAnyArgs(new TaskCompletionSource<string>().Task);
-        var factory = Substitute.For<IEthereumRpcClientFactory>();
-        factory.GetOrCreate(Arg.Any<EthereumNetworkConfig>()).Returns(rpc);
-        var method = new DidEthrMethod(factory, [Sepolia], new DefaultKeyGenerator())
-        {
-            ResolutionDeadline = TimeSpan.FromMilliseconds(250),
-        };
-
-        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        rpc.CallAsync(default!, default!, default).ReturnsForAnyArgs(pending.Task);
+        var method = MakeMethod(rpc);
+        method.ResolutionDeadline = DeferredDeadlineClock.Budget;
+        method.ResolutionTimeProvider = clock;
         var resolve = method.ResolveAsync($"did:ethr:sepolia:{Identity}");
-        var winner = await Task.WhenAny(resolve, Task.Delay(TimeSpan.FromSeconds(30)));
-        stopwatch.Stop();
 
-        winner.Should().BeSameAs(resolve, "the deadline must fire even when the client ignores cancellation");
-        // Well below the 30 s fallback: the configured 250 ms deadline (plus scheduler
-        // slack) is what returned control, not some larger implicit timeout.
-        stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(10));
-        (await resolve).ResolutionMetadata.Error.Should().Be("internalError");
+        resolve.IsCompleted.Should().BeFalse();
+        clock.AdvanceToDeadline();
+        clock.DeliverTimer();
+
+        var result = await resolve.WaitAsync(TimeSpan.FromSeconds(10));
+        result.ResolutionMetadata.Error.Should().Be("internalError");
+        pending.Task.IsCompleted.Should().BeFalse();
     }
 
     [Fact]
@@ -374,38 +370,279 @@ public class Issue116ResolutionErrorMappingTests
             "no dependency call may be issued after cancellation");
     }
 
-    [Fact]
-    public async Task Issue116_CompletedTaskFastPath_DeadlineExpiry_StopsTheWalkImmediately()
+    [Theory]
+    [InlineData(0UL)]
+    [InlineData(1UL)]
+    public async Task Issue116_CompletedTaskFastPath_DeadlineExpiry_StopsTheWalkImmediately(ulong previousBlock)
     {
-        // Deadline variant of the same class: the first hop outlives the 50 ms
-        // deadline synchronously (token-ignoring client, completed tasks); the
-        // per-hop check must stop the walk on the next iteration — internalError,
-        // exactly one GetLogsAsync call, not the full 10,000-hop chain.
-        const ulong startBlock = 10_000;
+        // PR #122 rounds 3–4 and issue #160: a completed first response outlives the
+        // deadline. Neither another history hop nor a terminal metadata lookup may
+        // run, and the already-expired response must not be enumerated.
+        const ulong startBlock = 2;
+        var clock = new DeferredDeadlineClock();
         var getLogsCalls = 0;
+        var enumeratedLateLogs = false;
         var rpc = Substitute.For<IEthereumRpcClient>();
         rpc.CallAsync(default!, default!, default)
            .ReturnsForAnyArgs("0x" + startBlock.ToString("x64"));
         rpc.GetLogsAsync(default!, default).ReturnsForAnyArgs(call =>
         {
             if (Interlocked.Increment(ref getLogsCalls) == 1)
-                Thread.Sleep(300);   // synchronously outlive the deadline
+                clock.AdvanceToDeadline();
             var block = call.Arg<EthereumLogFilter>().FromBlock;
+            var log = OwnerChangedLog(Identity, Identity, block, block == startBlock ? previousBlock : 0);
             return Task.FromResult<IReadOnlyList<EthereumLogEntry>>(
-                [OwnerChangedLog(Identity, Identity, block, block - 1)]);
+                new CallbackLogList(log, () => enumeratedLateLogs = true));
         });
+        rpc.GetBlockTimestampAsync(default, default).ReturnsForAnyArgs(100UL);
+        var method = MakeMethod(rpc);
+        method.ResolutionDeadline = DeferredDeadlineClock.Budget;
+        method.ResolutionTimeProvider = clock;
+
+        var result = await method.ResolveAsync($"did:ethr:sepolia:{Identity}");
+
+        getLogsCalls.Should().Be(1, "the elapsed budget must prevent another history hop");
+        enumeratedLateLogs.Should().BeFalse("the late response must not be consumed");
+        await rpc.DidNotReceiveWithAnyArgs().GetBlockTimestampAsync(default, default);
+        result.ResolutionMetadata.Error.Should().Be("internalError");
+        result.DidDocument.Should().BeNull();
+    }
+
+    // Advance the monotonic clock without delivering its timer callback. This models a delayed
+    // scheduler deterministically, without a real sleep or a ThreadPool timing assumption.
+    private sealed class DeferredDeadlineClock(bool elapsedDuringTimerSetup = false) : TimeProvider
+    {
+        public static readonly TimeSpan Budget = TimeSpan.FromMilliseconds(50);
+        private long _timestamp;
+        private Action? _deliverTimer;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => _timestamp;
+        public void AdvanceToDeadline() => _timestamp += Budget.Ticks;
+        public void DeliverTimer() => _deliverTimer!.Invoke();
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            dueTime.Should().Be(Budget);
+            period.Should().Be(Timeout.InfiniteTimeSpan);
+            if (elapsedDuringTimerSetup)
+                AdvanceToDeadline();
+            _deliverTimer = () => callback(state);
+            return new DeferredTimer();
+        }
+
+        private sealed class DeferredTimer : ITimer
+        {
+            public bool Change(TimeSpan dueTime, TimeSpan period) => true;
+            public void Dispose() { }
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
+    }
+
+    // ── Issue #160: elapsed time at additional RPC boundaries ─────────────────
+
+    [Fact]
+    public async Task Issue160_TimerSetupConsumesBudget_NoRpcClientCreated()
+    {
         var factory = Substitute.For<IEthereumRpcClientFactory>();
-        factory.GetOrCreate(Arg.Any<EthereumNetworkConfig>()).Returns(rpc);
         var method = new DidEthrMethod(factory, [Sepolia], new DefaultKeyGenerator())
         {
-            ResolutionDeadline = TimeSpan.FromMilliseconds(50),
+            ResolutionDeadline = DeferredDeadlineClock.Budget,
+            ResolutionTimeProvider = new DeferredDeadlineClock(elapsedDuringTimerSetup: true),
         };
 
         var result = await method.ResolveAsync($"did:ethr:sepolia:{Identity}");
 
+        factory.ReceivedCalls().Should().BeEmpty();
+        ((string)result.ResolutionMetadata.AdditionalProperties!["message"]).Should().Contain("timed out");
+    }
+
+    [Fact]
+    public async Task Issue160_FactoryConsumesBudget_NoRpcDispatched()
+    {
+        var clock = new DeferredDeadlineClock();
+        var rpc = Substitute.For<IEthereumRpcClient>();
+        var network = Sepolia with { ChainId = null };
+        var factory = Substitute.For<IEthereumRpcClientFactory>();
+        factory.GetOrCreate(network).Returns(_ =>
+        {
+            clock.AdvanceToDeadline();
+            return rpc;
+        });
+        var method = new DidEthrMethod(factory, [network], new DefaultKeyGenerator())
+        {
+            ResolutionDeadline = DeferredDeadlineClock.Budget,
+            ResolutionTimeProvider = clock,
+        };
+
+        var result = await method.ResolveAsync($"did:ethr:sepolia:{Identity}");
+
+        factory.Received(1).GetOrCreate(network);
+        rpc.ReceivedCalls().Should().BeEmpty();
+        ((string)result.ResolutionMetadata.AdditionalProperties!["message"]).Should().Contain("timed out");
+    }
+
+    [Fact]
+    public async Task Issue160_ChainIdFallbackConsumesBudget_NoHistoryRpcDispatched()
+    {
+        var clock = new DeferredDeadlineClock();
+        var rpc = Substitute.For<IEthereumRpcClient>();
+        rpc.GetChainIdAsync(default).ReturnsForAnyArgs(_ =>
+        {
+            clock.AdvanceToDeadline();
+            return Task.FromResult(11_155_111UL);
+        });
+        var method = MakeDeadlineMethod(clock, rpc, Sepolia with { ChainId = null });
+
+        var result = await method.ResolveAsync($"did:ethr:sepolia:{Identity}");
+
+        await rpc.ReceivedWithAnyArgs(1).GetChainIdAsync(default);
+        await rpc.DidNotReceiveWithAnyArgs().CallAsync(default!, default!, default);
+        ((string)result.ResolutionMetadata.AdditionalProperties!["message"]).Should().Contain("timed out");
+    }
+
+    [Fact]
+    public async Task Issue160_FinalizedBlockConsumesBudget_StopsBeforeCacheAccess()
+    {
+        var clock = new DeferredDeadlineClock();
+        var rpc = Substitute.For<IEthereumRpcClient, IEthereumFinalityRpcClient>();
+        var finality = (IEthereumFinalityRpcClient)rpc;
+        finality.GetFinalizedBlockNumberAsync(default).ReturnsForAnyArgs(_ =>
+        {
+            clock.AdvanceToDeadline();
+            return Task.FromResult<ulong?>(10);
+        });
+        var cache = new EventHistoryCacheProbe();
+        var method = MakeDeadlineMethod(clock, rpc, cache: cache);
+
+        var result = await method.ResolveAsync($"did:ethr:sepolia:{Identity}");
+
+        await finality.ReceivedWithAnyArgs(1).GetFinalizedBlockNumberAsync(default);
+        cache.Reads.Should().Be(0);
+        await rpc.DidNotReceiveWithAnyArgs().CallAsync(default!, default!, default);
+        ((string)result.ResolutionMetadata.AdditionalProperties!["message"]).Should().Contain("timed out");
+    }
+
+    [Fact]
+    public async Task Issue160_CacheReadConsumesBudget_StopsBeforeChangedCall()
+    {
+        var clock = new DeferredDeadlineClock();
+        var rpc = Substitute.For<IEthereumRpcClient, IEthereumFinalityRpcClient>();
+        var finality = (IEthereumFinalityRpcClient)rpc;
+        finality.GetFinalizedBlockNumberAsync(default).ReturnsForAnyArgs(Task.FromResult<ulong?>(10));
+        rpc.CallAsync(default!, default!, default).ReturnsForAnyArgs("0x" + 0UL.ToString("x64"));
+        var cache = new EventHistoryCacheProbe(clock.AdvanceToDeadline);
+        var method = MakeDeadlineMethod(clock, rpc, cache: cache);
+
+        var result = await method.ResolveAsync($"did:ethr:sepolia:{Identity}");
+
+        await finality.ReceivedWithAnyArgs(1).GetFinalizedBlockNumberAsync(default);
+        cache.Reads.Should().Be(1);
+        await rpc.DidNotReceiveWithAnyArgs().CallAsync(default!, default!, default);
+        result.DidDocument.Should().BeNull();
         result.ResolutionMetadata.Error.Should().Be("internalError");
-        getLogsCalls.Should().Be(1,
-            "the walk must observe the expired deadline before issuing the next hop");
+        ((string)result.ResolutionMetadata.AdditionalProperties!["message"]).Should().Contain("timed out");
+    }
+
+    [Theory]
+    [InlineData(1UL)]
+    [InlineData(2UL)]
+    public async Task Issue160_VersionTimeTimestampConsumesBudget_StopsBeforeParsingOrFetchingMore(ulong expiredBlock)
+    {
+        var clock = new DeferredDeadlineClock();
+        var rpc = HistoryRpc();
+        rpc.GetBlockTimestampAsync(default, default).ReturnsForAnyArgs(call =>
+        {
+            if (call.Arg<ulong>() != expiredBlock)
+                return Task.FromResult(100UL);
+            clock.AdvanceToDeadline();
+            return Task.FromResult(ulong.MaxValue);
+        });
+        var method = MakeDeadlineMethod(clock, rpc);
+
+        var result = await method.ResolveAsync(
+            $"did:ethr:sepolia:{Identity}", new DidEthrResolveOptions
+            {
+                VersionTime = "1970-01-01T00:03:20Z",
+            });
+
+        await rpc.ReceivedWithAnyArgs((int)expiredBlock).GetBlockTimestampAsync(default, default);
+        ((string)result.ResolutionMetadata.AdditionalProperties!["message"]).Should().Contain("timed out",
+            "an expired timestamp must not be parsed");
+    }
+
+    [Theory]
+    [InlineData(null, 1)]
+    [InlineData("1", 2)]
+    public async Task Issue160_MetadataTimestampConsumesBudget_StopsBeforeParsing(string? versionId, int expectedCalls)
+    {
+        var clock = new DeferredDeadlineClock();
+        var rpc = HistoryRpc();
+        rpc.GetBlockTimestampAsync(default, default).ReturnsForAnyArgs(call =>
+        {
+            // For versionId=1, block 1 is fetched as the reference time and reused as
+            // updated. Block 2 is the nextUpdate cache miss. Latest resolution instead
+            // fetches block 2 to populate updated.
+            if (call.Arg<ulong>() == 1)
+                return Task.FromResult(100UL);
+            clock.AdvanceToDeadline();
+            return Task.FromResult(ulong.MaxValue);
+        });
+        var method = MakeDeadlineMethod(clock, rpc);
+
+        var result = await method.ResolveAsync(
+            $"did:ethr:sepolia:{Identity}", new DidEthrResolveOptions { VersionId = versionId });
+
+        await rpc.Received(1).GetBlockTimestampAsync(2, Arg.Any<CancellationToken>());
+        await rpc.ReceivedWithAnyArgs(expectedCalls).GetBlockTimestampAsync(default, default);
+        ((string)result.ResolutionMetadata.AdditionalProperties!["message"]).Should().Contain("timed out",
+            "an expired metadata timestamp must not be parsed");
+    }
+
+    private static DidEthrMethod MakeDeadlineMethod(
+        DeferredDeadlineClock clock,
+        IEthereumRpcClient rpc,
+        EthereumNetworkConfig? network = null,
+        IEthrEventHistoryCache? cache = null)
+    {
+        var factory = Substitute.For<IEthereumRpcClientFactory>();
+        factory.GetOrCreate(Arg.Any<EthereumNetworkConfig>()).Returns(rpc);
+        var method = cache is null
+            ? new DidEthrMethod(factory, [network ?? Sepolia], new DefaultKeyGenerator())
+            : new DidEthrMethod(factory, [network ?? Sepolia], new DefaultKeyGenerator(), null, cache);
+        method.ResolutionDeadline = DeferredDeadlineClock.Budget;
+        method.ResolutionTimeProvider = clock;
+        return method;
+    }
+
+    private sealed class EventHistoryCacheProbe(Action? onRead = null) : IEthrEventHistoryCache
+    {
+        public int Reads { get; private set; }
+
+        public bool TryGet(EthrEventHistoryCacheKey key, out CachedEthrEventHistory? history)
+        {
+            Reads++;
+            onRead?.Invoke();
+            history = null;
+            return false;
+        }
+
+        public void SetIfNewer(EthrEventHistoryCacheKey key, CachedEthrEventHistory history, long sizeBytes)
+        {
+        }
+    }
+
+    private static IEthereumRpcClient HistoryRpc()
+    {
+        var rpc = Substitute.For<IEthereumRpcClient>();
+        rpc.CallAsync(default!, default!, default).ReturnsForAnyArgs("0x" + 2UL.ToString("x64"));
+        rpc.GetLogsAsync(default!, default).ReturnsForAnyArgs(call =>
+        {
+            var block = call.Arg<EthereumLogFilter>().FromBlock;
+            return Task.FromResult<IReadOnlyList<EthereumLogEntry>>(
+                [OwnerChangedLog(Identity, Identity, block, block - 1)]);
+        });
+        return rpc;
     }
 
     // ── Round 4: the TERMINAL dependency call has no next iteration ──────────────
@@ -435,18 +672,18 @@ public class Issue116ResolutionErrorMappingTests
     [Fact]
     public async Task Issue116_ChangedZero_DeadlineExpiredDuringCompletedCall_InternalError()
     {
+        // PR #122 round 4: changed() == 0 is the only RPC for an unregistered DID.
+        // A deadline expiring during that call must not yield a genesis document.
+        var clock = new DeferredDeadlineClock();
         var rpc = Substitute.For<IEthereumRpcClient>();
         rpc.CallAsync(default!, default!, default).ReturnsForAnyArgs(_ =>
         {
-            Thread.Sleep(300);   // synchronously outlive the 50 ms deadline
+            clock.AdvanceToDeadline();
             return Task.FromResult("0x" + 0UL.ToString("x64"));
         });
-        var factory = Substitute.For<IEthereumRpcClientFactory>();
-        factory.GetOrCreate(Arg.Any<EthereumNetworkConfig>()).Returns(rpc);
-        var method = new DidEthrMethod(factory, [Sepolia], new DefaultKeyGenerator())
-        {
-            ResolutionDeadline = TimeSpan.FromMilliseconds(50),
-        };
+        var method = MakeMethod(rpc);
+        method.ResolutionDeadline = DeferredDeadlineClock.Budget;
+        method.ResolutionTimeProvider = clock;
 
         var result = await method.ResolveAsync($"did:ethr:sepolia:{Identity}");
 
@@ -456,18 +693,16 @@ public class Issue116ResolutionErrorMappingTests
     }
 
     /// <summary>
-    /// Dependency-owned log collection whose enumerator sleeps past the deadline
-    /// before yielding its single (valid, terminal) event — the reviewer's round-4
-    /// repro: result materialization outliving the deadline on the LAST hop.
+    /// Log collection with a callback during enumeration, before its terminal event is yielded.
     /// </summary>
-    private sealed class SlowEnumerationLogList(EthereumLogEntry entry, TimeSpan delay)
+    private sealed class CallbackLogList(EthereumLogEntry entry, Action onEnumerate)
         : IReadOnlyList<EthereumLogEntry>
     {
         public int Count => 1;
         public EthereumLogEntry this[int index] => entry;
         public IEnumerator<EthereumLogEntry> GetEnumerator()
         {
-            Thread.Sleep(delay);
+            onEnumerate();
             yield return entry;
         }
         System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator()
@@ -477,37 +712,42 @@ public class Issue116ResolutionErrorMappingTests
     [Fact]
     public async Task Issue116_TerminalHop_SlowEnumerationPastDeadline_InternalError_NotSuccess()
     {
-        // changed()=1 with a terminal event (previousChange=0): there is no second
-        // walk iteration, so only the post-await / per-item checks can observe the
-        // deadline that expires while the hostile list is being enumerated.
-        const ulong block = 1;
-        var getLogsCalls = 0;
+        // PR #122 round 4: the final log response has returned, but materializing it
+        // outlives the deadline. There is no next history hop to catch the expiry.
+        await AssertSlowLogEnumerationStopsAsync(previousBlock: 0);
+    }
+
+    [Fact]
+    public async Task Issue160_NonterminalLogEnumerationPastDeadline_StopsBeforeNextHop()
+    {
+        await AssertSlowLogEnumerationStopsAsync(previousBlock: 1);
+    }
+
+    private static async Task AssertSlowLogEnumerationStopsAsync(ulong previousBlock)
+    {
+        const ulong latestBlock = 2;
+        var clock = new DeferredDeadlineClock();
         var rpc = Substitute.For<IEthereumRpcClient>();
         rpc.CallAsync(default!, default!, default)
-           .ReturnsForAnyArgs("0x" + block.ToString("x64"));
-        rpc.GetLogsAsync(default!, default).ReturnsForAnyArgs(_ =>
+           .ReturnsForAnyArgs("0x" + latestBlock.ToString("x64"));
+        rpc.GetLogsAsync(default!, default).ReturnsForAnyArgs(call =>
         {
-            Interlocked.Increment(ref getLogsCalls);
-            return Task.FromResult<IReadOnlyList<EthereumLogEntry>>(
-                new SlowEnumerationLogList(
-                    OwnerChangedLog(Identity, Identity, block, prev: 0),
-                    TimeSpan.FromMilliseconds(300)));
+            var block = call.Arg<EthereumLogFilter>().FromBlock;
+            var log = OwnerChangedLog(Identity, Identity, block, block == latestBlock ? previousBlock : 0);
+            IReadOnlyList<EthereumLogEntry> logs = block == latestBlock
+                ? new CallbackLogList(log, clock.AdvanceToDeadline)
+                : [log];
+            return Task.FromResult(logs);
         });
-        var factory = Substitute.For<IEthereumRpcClientFactory>();
-        factory.GetOrCreate(Arg.Any<EthereumNetworkConfig>()).Returns(rpc);
-        var method = new DidEthrMethod(factory, [Sepolia], new DefaultKeyGenerator())
-        {
-            ResolutionDeadline = TimeSpan.FromMilliseconds(50),
-        };
+        rpc.GetBlockTimestampAsync(default, default).ReturnsForAnyArgs(100UL);
+        var method = MakeDeadlineMethod(clock, rpc);
 
-        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         var result = await method.ResolveAsync($"did:ethr:sepolia:{Identity}");
-        stopwatch.Stop();
 
+        await rpc.ReceivedWithAnyArgs(1).GetLogsAsync(default!, default);
+        await rpc.DidNotReceiveWithAnyArgs().GetBlockTimestampAsync(default, default);
         result.ResolutionMetadata.Error.Should().Be("internalError");
         result.DidDocument.Should().BeNull();
-        getLogsCalls.Should().Be(1);
-        stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(10));
     }
 
     [Fact]
@@ -676,9 +916,10 @@ public class Issue116ResolutionErrorMappingTests
     [Fact]
     public async Task Issue116_FinalVersionIdTimestamp_DeadlineExpired_InternalError()
     {
-        // The versionId block-timestamp fetch is the LAST dependency call on that
-        // path — a deadline expiring inside it must not fall through to success.
+        // PR #122 round 4: the versionId block-timestamp fetch is the last
+        // dependency call on this path, so expiry inside it must prevent success.
         const ulong block = 10;
+        var clock = new DeferredDeadlineClock();
         var rpc = Substitute.For<IEthereumRpcClient>();
         rpc.CallAsync(default!, default!, default)
            .ReturnsForAnyArgs("0x" + block.ToString("x64"));
@@ -689,15 +930,12 @@ public class Issue116ResolutionErrorMappingTests
                    : []));
         rpc.GetBlockTimestampAsync(default, default).ReturnsForAnyArgs(_ =>
         {
-            Thread.Sleep(300);
+            clock.AdvanceToDeadline();
             return Task.FromResult(100UL);
         });
-        var factory = Substitute.For<IEthereumRpcClientFactory>();
-        factory.GetOrCreate(Arg.Any<EthereumNetworkConfig>()).Returns(rpc);
-        var method = new DidEthrMethod(factory, [Sepolia], new DefaultKeyGenerator())
-        {
-            ResolutionDeadline = TimeSpan.FromMilliseconds(50),
-        };
+        var method = MakeMethod(rpc);
+        method.ResolutionDeadline = DeferredDeadlineClock.Budget;
+        method.ResolutionTimeProvider = clock;
 
         var result = await method.ResolveAsync(
             $"did:ethr:sepolia:{Identity}", new DidEthrResolveOptions { VersionId = "10" });

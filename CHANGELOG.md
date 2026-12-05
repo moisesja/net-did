@@ -69,6 +69,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **did:ethr resolution and write deadlines** (issue #160). Check monotonic elapsed time
+  even when timer delivery is delayed and dependency tasks complete synchronously. Resolution
+  returns `internalError` on expiry. Update and Deactivate stop dispatching new transactions or
+  read-back RPCs after the write deadline and preserve confirmed and in-flight transaction hashes.
+  Cancellation from an RPC or signer await after budget expiry is reported as a write deadline
+  failure.
+- **did:ethr write identifier validation** (issue #160). Update and Deactivate apply the resolver's
+  DID syntax before creating an RPC client or signing a transaction. Valid checksummed Ethereum
+  addresses are accepted.
 - **Behavior change: did:webvh cumulative witness proofs** (issue #158). Historical reads and
   current metadata can use proofs on later published, controller-validated entries of the same
   DID. This supports witness files that retain only the latest proof for each witness, even when

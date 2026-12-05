@@ -45,8 +45,8 @@ internal sealed class TransactionAttemptEvidence
 /// The did:ethr write pipeline: nonce → gas → EIP-155 sign (through
 /// <see cref="IRecoverableDigestSigner"/> — the NetCrypto seam, so HSM/key-store-held
 /// keys work) → <c>eth_sendRawTransaction</c> → receipt confirmation. One transaction
-/// per call, strictly sequential; the caller owns operation ordering and the overall
-/// deadline token.
+/// per call, strictly sequential; the caller owns operation ordering and may supply
+/// an overall write deadline.
 /// </summary>
 internal static class TransactionPipeline
 {
@@ -135,10 +135,9 @@ internal static class TransactionPipeline
     /// <summary>
     /// Signs and submits one transaction, then waits for its receipt. Throws
     /// <see cref="EthereumInteractionException"/> if the node rejects the transaction or
-    /// the receipt reports a revert. Cancellation (<paramref name="ct"/> is typically the
-    /// caller token linked with the method's write deadline) propagates as
-    /// <see cref="OperationCanceledException"/> — the method layer maps a deadline firing
-    /// to a descriptive failure; note a broadcast transaction may still land afterwards.
+    /// the receipt reports a revert. Cancellation from <paramref name="ct"/> or
+    /// <paramref name="deadline"/> propagates as <see cref="OperationCanceledException"/>.
+    /// The write caller classifies deadline failures. A broadcast transaction may still land.
     /// </summary>
     public static async Task<EthereumTransactionReceipt> SubmitAndConfirmAsync(
         IEthereumRpcClient rpc,
@@ -150,22 +149,38 @@ internal static class TransactionPipeline
         BigInteger? value = null,
         ulong maxGasPriceWei = DefaultMaxGasPriceWei,
         BigInteger? maxTransactionFeeWei = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        EthrOperationDeadline? deadline = null)
     {
         ArgumentNullException.ThrowIfNull(rpc);
         ArgumentNullException.ThrowIfNull(data);
         ArgumentNullException.ThrowIfNull(attemptEvidence);
+        if (deadline is not null && ct.CanBeCanceled)
+            throw new ArgumentException("A write deadline already supplies a cancellation token.", nameof(ct));
         var feeCeiling = maxTransactionFeeWei ?? DefaultMaxTransactionFeeWei;
+        ct = deadline?.Token ?? ct;
+
+        // Registry deployment uses the caller's token without a did:ethr write budget.
+        Task<T> AwaitPreparationAsync<T>(Func<CancellationToken, Task<T>> dispatch)
+            => deadline is null ? dispatch(ct).WaitAsyncObserved(ct) : deadline.AwaitAsync(dispatch);
+
+        void CheckSendDeadline()
+        {
+            if (deadline is null)
+                ct.ThrowIfCancellationRequested();
+            else
+                deadline.ThrowIfExpired();
+        }
 
         var sender = AddressOf(signer, nameof(signer));
         var dataHex = "0x" + Convert.ToHexString(data).ToLowerInvariant();
 
-        var nonce = await rpc.GetTransactionCountAsync(sender, ct).WaitAsyncObserved(ct);
+        var nonce = await AwaitPreparationAsync(token => rpc.GetTransactionCountAsync(sender, token));
 
         // The node is untrusted and its gas price becomes a fee THIS key authorizes. Without a
         // ceiling a hostile endpoint can report a price that drains the signer to the block
         // producer while every operation still reports success. Reject before signing.
-        var gasPrice = await rpc.GetGasPriceAsync(ct).WaitAsyncObserved(ct);
+        var gasPrice = await AwaitPreparationAsync(rpc.GetGasPriceAsync);
         if (gasPrice > maxGasPriceWei)
             throw new EthereumInteractionException(
                 $"The RPC endpoint reported a gas price of {gasPrice} wei, above the configured " +
@@ -176,7 +191,7 @@ internal static class TransactionPipeline
         ulong gasEstimate;
         try
         {
-            gasEstimate = await rpc.EstimateGasAsync(sender, to, dataHex, ct).WaitAsyncObserved(ct);
+            gasEstimate = await AwaitPreparationAsync(token => rpc.EstimateGasAsync(sender, to, dataHex, token));
         }
         catch (EthereumInteractionException ex)
         {
@@ -223,7 +238,7 @@ internal static class TransactionPipeline
         // Freeze ONE digest and derive everything from it: re-deriving the payload after the
         // await would let a caller-supplied signer mutate Data between signing and encoding.
         var signingDigest = transaction.SigningDigest();
-        var signature = await signer.SignDigestAsync(signingDigest, ct).WaitAsyncObserved(ct);
+        var signature = await AwaitPreparationAsync(token => signer.SignDigestAsync(signingDigest, token));
 
         // The IRecoverableDigestSigner seam is caller-supplied (HSM, KMS, remote service).
         // Verify what came back actually authorizes THIS transaction as THIS sender before
@@ -252,12 +267,12 @@ internal static class TransactionPipeline
         // Once the call begins, a transport failure is ambiguous: the request may have reached
         // the node even if no response reaches us. Record the deterministic local hash before
         // invoking the untrusted transport, then promote it only after a matching receipt.
-        ct.ThrowIfCancellationRequested();
+        CheckSendDeadline();
         attemptEvidence.MarkInFlight(expectedHash);
         var reportedHash = await rpc.SendRawTransactionAsync(raw, ct).WaitAsyncObserved(ct);
-        // WaitAsync deliberately returns an already-completed task even if its token was
-        // canceled. Re-check explicitly before trusting the response or beginning more work.
-        ct.ThrowIfCancellationRequested();
+        // Acceptance alone leaves the locally known hash in flight. Check the
+        // deadline before using the response or dispatching a receipt lookup.
+        CheckSendDeadline();
         if (!string.Equals(reportedHash, expectedHash, StringComparison.OrdinalIgnoreCase))
         {
             // A response proves the node consumed the request, but not that the transaction was
@@ -273,6 +288,7 @@ internal static class TransactionPipeline
 
         while (true)
         {
+            deadline?.ThrowIfExpired();
             if (await rpc.GetTransactionReceiptAsync(transactionHash, ct).WaitAsyncObserved(ct)
                 is { } receipt)
             {
@@ -308,10 +324,13 @@ internal static class TransactionPipeline
                             $"{expected}. Refusing to trust the reported address.");
                 }
 
-                // Normalize the evidence-bearing field to the canonical locally computed hash.
+                // Keep a matching receipt as evidence even when it arrived after the
+                // deadline. A known revert above remains a confirmed failure.
+                deadline?.ThrowIfExpired();
                 return receipt with { TransactionHash = transactionHash };
             }
 
+            deadline?.ThrowIfExpired();
             await Task.Delay(ReceiptPollInterval, ct);
         }
     }

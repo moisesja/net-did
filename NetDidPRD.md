@@ -1665,6 +1665,10 @@ public sealed record DidEthrCreateOptions : DidCreateOptions
    `eth_getBlockByNumber` calls run under the same overall resolution deadline. A node-supplied
    timestamp beyond the representable range (after 9999-12-31T23:59:59Z) fails closed as
    `internalError` instead of silently wrapping to a pre-1970 instant.
+   Resolution checks the monotonic elapsed budget at RPC boundaries and before returning a
+   DID Document, even if timer cancellation has yet to arrive. Expiry returns `internalError`
+   with the resolution timeout message. Pending RPC waits use the linked cancellation token,
+   and caller cancellation takes precedence.
 6. Replay selected events chronologically to build the DID Document:
    - Each `DIDOwnerChanged` updates the controller.
    - Each `DIDDelegateChanged` adds/removes delegate verification methods (checking `validity` expiration against current block).
@@ -1762,18 +1766,20 @@ public sealed record DidEthrAttribute
 
 Write-path contract (each property pinned by a test):
 
-1. Every operation is validated and its calldata built **before** any RPC traffic; a
-   pre-flight `identityOwner(identity)` call fails closed before anything is broadcast when
-   `ControllerKey` is not the current owner (the contract's `onlyOwner`/`checkSignature`
-   remains the enforcement point).
+1. Update and Deactivate apply the resolver's DID syntax before creating an RPC client or
+   signing a transaction. Every operation is validated and its calldata built before RPC traffic.
+   The pre-flight `identityOwner(identity)` call rejects a `ControllerKey` that is not the current
+   owner before broadcast. The contract's `onlyOwner`/`checkSignature` enforces authorization.
 2. Per transaction: nonce → `eth_estimateGas` (+25 % headroom, hard cap; an estimate
    rejection surfaces as the pre-flight failure it is) → EIP-155 sign → broadcast →
    receipt polling. Strictly sequential, no fire-and-forget.
 3. One overall write deadline bounds the whole batch and post-transaction readback, including
    pre-flight RPC and signer awaits even when an injected implementation ignores cancellation.
-   Explicit cancellation checks at operation and broadcast boundaries also close the
-   already-completed-task race in `Task.WaitAsync`. Because `WaitAsync` abandons rather than
-   cancels a token-ignoring dependency task, every pending cancelable wait carries a
+   Monotonic elapsed checks at dependency boundaries stop new RPC and signer calls when the timer
+   callback has not yet fired. Post-transaction resolution observes that same write budget and
+   its independent resolution limit. Pending awaits still observe timer-driven cancellation.
+   Because `WaitAsync` abandons rather than cancels a token-ignoring dependency task, every pending
+   cancelable wait carries a
    short-lived, flow-suppressed cancellation monitor while returning bare `WaitAsync`'s task
    unchanged. If cancellation leaves the source still pending, the monitor installs one
    deduplicated source-fault observer with `ExecutionContext` flow suppressed, so a hung task
@@ -1789,14 +1795,17 @@ Write-path contract (each property pinned by a test):
      broadcast but have no observed receipt.
    Send-response loss, receipt-poll failure, caller cancellation, and the internal deadline
    preserve the in-flight hash so callers can query it before retrying. Mempool acceptance is
-   never mislabeled as confirmation. Receipt confirmation is accepted only when the receipt
-   hash matches the locally computed submitted hash, and dependency-controlled exception
+   never mislabeled as confirmation. A matching receipt already observed at expiry remains
+   confirmed evidence, including if it reports an on-chain revert. Confirmation requires the
+   receipt hash to match the locally computed submitted hash. Dependency-controlled exception
    metadata is never promoted to evidence. Evidence is projected onto a fresh library-owned
    exception rather than writing through a dependency's potentially hostile `Exception.Data`.
    Carrier construction also does not read virtual diagnostic properties from the dependency
    exception; the original exception is retained only as the inner cause.
-   Caller cancellation retains its exception type;
-   an unrelated dependency `OperationCanceledException` is not mislabeled as the deadline.
+   Caller cancellation retains priority and its exception type. An
+   `OperationCanceledException` from an RPC or signer await observed before budget expiry
+   retains its dependency classification. At or after budget expiry it is reported as a
+   write deadline failure even if timer delivery is pending.
    Validation and pre-flight failures before a local transaction hash exists do not promise
    either evidence key.
 4. Meta-transactions fetch the contract nonce per operation with the generation-correct

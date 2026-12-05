@@ -1,5 +1,20 @@
 # Lessons
 
+- When a write is followed by resolution, apply the resolver's DID syntax before acquiring
+  dependencies or broadcasting. Test the invalid forms against each write entry point, and
+  retain a valid mixed-case address control. For dependency cancellation around an elapsed
+  deadline, test both pending and delivered callbacks. (PR #163 review round 3.)
+
+- Check a write deadline before dispatch, then preserve the locally computed hash for an
+  attempted send and promote it only on a matching receipt. Record a receipt before rejecting
+  a late success. Nested read-back should enforce both remaining budgets and preserve which
+  one expired so timeout classification keeps the transaction evidence. (PR #163 review.)
+
+- When testing a deadline checkpoint, assert the expired dependency result is discarded before
+  payload processing or another dependency call. Pin timer configuration separately from
+  elapsed time and timer delivery. Preserve earlier regression names and explain terminal
+  cases when replacing wall-clock sleeps. (PR #163 review.)
+
 - Apply the same cumulative evidence boundary to historical selection and current metadata.
   Test with staggered witness proofs and an unwitnessed head so an all-valid fast path cannot
   hide a fallback that changes the evidence range. (PR #161, round-three review.)
