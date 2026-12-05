@@ -49,8 +49,9 @@ Four issues started in milestone `4.0.1`. On December 3, 2026, the maintainer mo
 - [x] Confirm all seven issue PRs merged and GitHub shows zero open issues in milestone 4.1.0.
 - [x] Prepare `chore/release-4.1.0` from `main` at `b75eb35`, set `NetDidVersion` to 4.1.0, and stamp the changelog for December 4, 2026.
 - [x] Run the Release gate, repeat local Anvil verification, and inspect the six NuGet packages at version 4.1.0.
-- [ ] Complete review and maintainer merge of the release PR.
-- [ ] After the release PR merges, verify the exact `main` commit and version, tag and push `v4.1.0`, watch publishing, and verify all six NuGet versions.
+- [x] Confirm the maintainer merged [release PR #164](https://github.com/moisesja/net-did/pull/164) at `27aa0bd` after CI passed. The merged tree matches the verified release branch.
+- [x] Verify 4.1.0 on `main` and push the annotated `v4.1.0` tag on `27aa0bd`.
+- [ ] Confirm the publish workflow succeeded and all six NuGet versions are available. [Publish workflow](https://github.com/moisesja/net-did/actions/runs/47461059941)
 
 ### Issue #35 verification
 
