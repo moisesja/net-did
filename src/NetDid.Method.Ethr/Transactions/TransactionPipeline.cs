@@ -135,10 +135,9 @@ internal static class TransactionPipeline
     /// <summary>
     /// Signs and submits one transaction, then waits for its receipt. Throws
     /// <see cref="EthereumInteractionException"/> if the node rejects the transaction or
-    /// the receipt reports a revert. Cancellation (<paramref name="ct"/> is typically the
-    /// caller token linked with the method's write deadline) propagates as
-    /// <see cref="OperationCanceledException"/> — the method layer maps a deadline firing
-    /// to a descriptive failure; note a broadcast transaction may still land afterwards.
+    /// the receipt reports a revert. Cancellation from <paramref name="ct"/> or
+    /// <paramref name="deadline"/> propagates as <see cref="OperationCanceledException"/>.
+    /// The write caller classifies deadline failures. A broadcast transaction may still land.
     /// </summary>
     public static async Task<EthereumTransactionReceipt> SubmitAndConfirmAsync(
         IEthereumRpcClient rpc,
@@ -156,6 +155,8 @@ internal static class TransactionPipeline
         ArgumentNullException.ThrowIfNull(rpc);
         ArgumentNullException.ThrowIfNull(data);
         ArgumentNullException.ThrowIfNull(attemptEvidence);
+        if (deadline is not null && ct.CanBeCanceled)
+            throw new ArgumentException("A write deadline already supplies a cancellation token.", nameof(ct));
         var feeCeiling = maxTransactionFeeWei ?? DefaultMaxTransactionFeeWei;
         ct = deadline?.Token ?? ct;
 

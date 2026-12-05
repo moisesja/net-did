@@ -5,6 +5,7 @@ using NetDid.Method.Ethr.Crypto;
 using NetDid.Method.Ethr.Emulator;
 using NetDid.Method.Ethr.Erc1056;
 using NetDid.Method.Ethr.Rpc;
+using NetDid.Method.Ethr.Transactions;
 using NSubstitute;
 using Xunit;
 
@@ -179,6 +180,81 @@ public class Issue160WriteDeadlineTests
         InFlight(error).Should().Equal(write.SentHashes);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Issue160_WriteTimerSetupConsumesBudget_NoFactoryOrBroadcast(bool deactivate)
+    {
+        var write = new WriteFixture();
+        write.WriteClock.ElapseDuringTimerSetup = true;
+
+        var error = await ExpectDeadlineAsync(() => write.RunAsync(deactivate));
+
+        write.Factory.ReceivedCalls().Should().BeEmpty();
+        write.Rpc.ReceivedCalls().Should().BeEmpty();
+        write.Checkpoints.Should().BeEmpty();
+        Confirmed(error).Should().BeEmpty();
+        InFlight(error).Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    public async Task Issue160_ReceiptDependencyCancellation_UsesElapsedBudgetAndCallerPriority(
+        bool elapsed, bool deliverTimer, bool cancelCaller)
+    {
+        const string dependencyMessage = "receipt request canceled independently";
+        using var caller = new CancellationTokenSource();
+        var write = new WriteFixture();
+        write.Rpc.GetTransactionReceiptAsync(default!, default).ReturnsForAnyArgs(_ =>
+        {
+            if (deliverTimer)
+                write.WriteClock.DeliverDeadline();
+            else if (elapsed)
+                write.WriteClock.Advance();
+            if (cancelCaller)
+                caller.Cancel();
+            return Task.FromException<EthereumTransactionReceipt?>(
+                new OperationCanceledException(dependencyMessage));
+        });
+        var run = () => write.RunAsync(ct: caller.Token);
+
+        Exception error;
+        if (elapsed && !cancelCaller)
+        {
+            error = await ExpectDeadlineAsync(run);
+        }
+        else
+        {
+            error = (await run.Should().ThrowAsync<OperationCanceledException>()).Which;
+            error.Message.Should().Be(dependencyMessage);
+        }
+
+        write.SentHashes.Should().ContainSingle();
+        Confirmed(error).Should().BeEmpty();
+        InFlight(error).Should().Equal(write.SentHashes);
+    }
+
+    [Fact]
+    public async Task Issue160_PipelineRejectsCombiningStandaloneTokenAndWriteDeadline()
+    {
+        var rpc = Substitute.For<IEthereumRpcClient>();
+        var pair = new DefaultKeyGenerator().Generate(KeyType.Secp256k1);
+        var signer = new KeyPairSigner(pair, new DefaultCryptoProvider());
+        using var standalone = new CancellationTokenSource();
+        using var deadline = new EthrOperationDeadline(TimeProvider.System, Timeout.InfiniteTimeSpan, default);
+
+        var run = () => TransactionPipeline.SubmitAndConfirmAsync(
+            rpc, signer, null, [], 1, new TransactionAttemptEvidence(),
+            ct: standalone.Token, deadline: deadline);
+
+        (await run.Should().ThrowExactlyAsync<ArgumentException>()).Which.ParamName.Should().Be("ct");
+        rpc.ReceivedCalls().Should().BeEmpty();
+    }
+
     [Fact]
     public async Task Issue160_WriteFactoryFailure_PreservesOriginalException()
     {
@@ -269,7 +345,8 @@ public class Issue160WriteDeadlineTests
                 ObserveAsync("logs", Chain.GetLogsAsync(call.Arg<EthereumLogFilter>(), call.Arg<CancellationToken>())));
             Rpc.GetBlockTimestampAsync(default, default).ReturnsForAnyArgs(call =>
                 ObserveAsync("timestamp", Chain.GetBlockTimestampAsync(call.Arg<ulong>(), call.Arg<CancellationToken>())));
-            _method = new DidEthrMethod(new SingleNetworkRpcFactory("sepolia", Rpc), [network], generator)
+            Factory.GetOrCreate(network).Returns(Rpc);
+            _method = new DidEthrMethod(Factory, [network], generator)
             {
                 WriteDeadline = WriteClock.Budget,
                 WriteTimeProvider = WriteClock,
@@ -280,6 +357,7 @@ public class Issue160WriteDeadlineTests
 
         public EmulatedEthereumChain Chain { get; }
         public IEthereumRpcClient Rpc { get; }
+        public IEthereumRpcClientFactory Factory { get; } = Substitute.For<IEthereumRpcClientFactory>();
         public DeferredClock WriteClock { get; } = new(TimeSpan.FromMinutes(1));
         private DeferredClock ReadClock { get; } = new(TimeSpan.FromSeconds(30));
         public List<string> Checkpoints { get; } = [];
@@ -348,6 +426,7 @@ public class Issue160WriteDeadlineTests
         private Action? _deliverTimer;
 
         public TimeSpan Budget => budget;
+        public bool ElapseDuringTimerSetup { get; set; }
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
         public override long GetTimestamp() => _timestamp;
         public void Advance() => _timestamp += budget.Ticks;
@@ -362,6 +441,8 @@ public class Issue160WriteDeadlineTests
         {
             dueTime.Should().Be(budget);
             period.Should().Be(Timeout.InfiniteTimeSpan);
+            if (ElapseDuringTimerSetup)
+                Advance();
             _deliverTimer = () => callback(state);
             return new DeferredTimer();
         }

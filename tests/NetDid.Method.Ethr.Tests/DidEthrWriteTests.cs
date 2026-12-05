@@ -82,12 +82,16 @@ public class DidEthrWriteTests
     public async Task Issue160_WriteAcceptsAValidDidWithAChecksummedAddress(bool deactivate)
     {
         var chain = new EmulatedEthereumChain(Registry);
-        var owner = NewActor();
+        var testKey = new byte[32];
+        testKey[^1] = 1;
+        var pair = new DefaultKeyGenerator().FromPrivateKey(KeyType.Secp256k1, testKey);
+        var signer = new KeyPairSigner(pair, new DefaultCryptoProvider());
         var method = MethodFor(chain);
-        var checksummedAddress = EthereumAddress.FromCompressedPublicKey(owner.KeyPair.PublicKey);
+        var checksummedAddress = EthereumAddress.FromCompressedPublicKey(pair.PublicKey);
+        checksummedAddress.Should().Be("0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf");
         var did = $"did:ethr:sepolia:{checksummedAddress}";
 
-        await WriteWithDidAsync(method, did, owner.Signer, deactivate);
+        await WriteWithDidAsync(method, did, signer, deactivate);
         var resolution = await method.ResolveAsync(did);
 
         chain.CurrentBlockNumber.Should().Be(1);

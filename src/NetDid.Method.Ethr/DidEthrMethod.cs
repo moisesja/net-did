@@ -226,14 +226,10 @@ public sealed class DidEthrMethod : DidMethodBase
             ct.ThrowIfCancellationRequested();
             throw;
         }
-        catch (OperationCanceledException ex) when (writeDeadline?.OwnsElapsedException(ex) == true)
-        {
-            throw; // The write caller classifies its inherited budget and attaches transaction evidence.
-        }
         catch (OperationCanceledException ex)
         {
-            // The caller's token did NOT fire: this is the overall resolution deadline
-            // or the RPC client's per-request timeout — resolver infrastructure.
+            // Resolution timeouts map to an infrastructure failure. During write read-back,
+            // the outer await checks the inherited write budget before using this result.
             LogResolveFailure(ex, did);
             return DidResolutionResult.InternalError(did,
                 "did:ethr resolution timed out against the RPC endpoint before the " +
@@ -1021,6 +1017,14 @@ public sealed class DidEthrMethod : DidMethodBase
     /// <summary>Supplies monotonic time and timer delivery for the write deadline.</summary>
     internal TimeProvider WriteTimeProvider { get; set; } = TimeProvider.System;
 
+    private EthrIdentifier ParseWriteIdentifier(string did)
+    {
+        ArgumentNullException.ThrowIfNull(did);
+        if (DidParser.ExtractMethod(did) != MethodName)
+            throw new ArgumentException("The DID must be a valid did:ethr identifier.", nameof(did));
+        return EthrIdentifier.Parse(did);
+    }
+
     protected override async Task<DidUpdateResult> UpdateCoreAsync(
         string did, DidUpdateOptions options, CancellationToken ct)
     {
@@ -1045,7 +1049,7 @@ public sealed class DidEthrMethod : DidMethodBase
             throw new ArgumentException(
                 "The update must contain at least one operation.", nameof(options));
 
-        var identifier = EthrIdentifier.Parse(did);
+        var identifier = ParseWriteIdentifier(did);
         var identity = identifier.IdentityAddress;
 
         // Build (and thereby validate) every operation BEFORE any RPC traffic.
@@ -1123,7 +1127,7 @@ public sealed class DidEthrMethod : DidMethodBase
         {
             throw AttachTransactionEvidence(ex, transactionHashes);
         }
-        catch (OperationCanceledException ex) when (deadline.CausedCancellation(ex))
+        catch (OperationCanceledException ex) when (deadline.IsDeadlineCancellation(ex))
         {
             throw AttachTransactionEvidence(CreateDeadlineException(
                 ex, transactionHashes, [], operations.Count, deadline.Budget), transactionHashes);
@@ -1135,23 +1139,16 @@ public sealed class DidEthrMethod : DidMethodBase
     }
 
     private Task<DidResolutionResult> ResolveAfterWriteAsync(string did, EthrOperationDeadline deadline)
-    {
-        // Preserve the public resolver's DID checks for internal read-back. The
-        // resolver uses the write budget in addition to its own resolution limit.
-        var method = DidParser.ExtractMethod(did);
-        if (method is null)
-            return Task.FromResult(DidResolutionResult.InvalidDid(did));
-        if (method != MethodName)
-            return Task.FromResult(DidResolutionResult.MethodNotSupported(did));
-        return ResolveWithDeadlineAsync(did, null, deadline.Token, deadline);
-    }
+        // The resolver observes both budgets. Check the write deadline again before
+        // treating any read result as an independent read-back failure or success.
+        => deadline.AwaitAsync(token => ResolveWithDeadlineAsync(did, null, token, deadline));
 
     private async Task<DidUpdateResult> BuildUpdateResultAsync(
         string did, EthrIdentifier identifier, List<string> transactionHashes,
         string controllerAddress, EthrOperationDeadline deadline)
     {
         var identity = identifier.IdentityAddress;
-        var resolved = await deadline.AwaitAsync(_ => ResolveAfterWriteAsync(did, deadline));
+        var resolved = await ResolveAfterWriteAsync(did, deadline);
         if (resolved.DidDocument is null)
             throw new EthereumInteractionException(
                 $"did:ethr update transactions landed [{string.Join(", ", transactionHashes)}] " +
@@ -1224,7 +1221,7 @@ public sealed class DidEthrMethod : DidMethodBase
             throw new ArgumentException(
                 $"Options must be {nameof(DidEthrDeactivateOptions)}.", nameof(options));
 
-        var identifier = EthrIdentifier.Parse(did);
+        var identifier = ParseWriteIdentifier(did);
         var operations = new List<Erc1056Operation>
         {
             Erc1056TransactionBuilder.ChangeOwner(identifier.IdentityAddress, ZeroAddress),
@@ -1241,13 +1238,13 @@ public sealed class DidEthrMethod : DidMethodBase
         DidResolutionResult resolved;
         try
         {
-            resolved = await deadline.AwaitAsync(_ => ResolveAfterWriteAsync(did, deadline));
+            resolved = await ResolveAfterWriteAsync(did, deadline);
         }
         catch (OperationCanceledException ex) when (ct.IsCancellationRequested)
         {
             throw AttachTransactionEvidence(ex, transactionHashes);
         }
-        catch (OperationCanceledException ex) when (deadline.CausedCancellation(ex))
+        catch (OperationCanceledException ex) when (deadline.IsDeadlineCancellation(ex))
         {
             throw AttachTransactionEvidence(CreateDeadlineException(
                 ex, transactionHashes, [], operations.Count, deadline.Budget), transactionHashes);
@@ -1319,7 +1316,7 @@ public sealed class DidEthrMethod : DidMethodBase
             deadline.ThrowIfExpired();
         }
         catch (OperationCanceledException ex) when (
-            !callerCt.IsCancellationRequested && deadline.CausedCancellation(ex))
+            !callerCt.IsCancellationRequested && deadline.IsDeadlineCancellation(ex))
         {
             throw AttachTransactionEvidence(
                 CreateDeadlineException(ex, [], [], operations.Count, deadline.Budget), []);
@@ -1456,7 +1453,7 @@ public sealed class DidEthrMethod : DidMethodBase
             // silently discarding that evidence invites a double-applying retry.
             throw AttachTransactionEvidence(ex, hashes, inFlightHashes);
         }
-        catch (OperationCanceledException ex) when (deadline.CausedCancellation(ex))
+        catch (OperationCanceledException ex) when (deadline.IsDeadlineCancellation(ex))
         {
             throw AttachTransactionEvidence(
                 CreateDeadlineException(ex, hashes, inFlightHashes, operations.Count, deadline.Budget),

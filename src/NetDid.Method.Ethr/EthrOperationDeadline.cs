@@ -33,14 +33,12 @@ internal sealed class EthrOperationDeadline : IDisposable
         // still be waiting to run, so check both cancellation and monotonic time.
         Token.ThrowIfCancellationRequested();
         _parent?.ThrowIfExpired();
-        ThrowIfElapsed();
-    }
-
-    private void ThrowIfElapsed()
-    {
-        if (Budget != Timeout.InfiniteTimeSpan && _clock.GetElapsedTime(_started) >= Budget)
+        if (HasElapsed)
             throw new ElapsedException(this);
     }
+
+    private bool HasElapsed
+        => Budget != Timeout.InfiniteTimeSpan && _clock.GetElapsedTime(_started) >= Budget;
 
     internal async Task<T> AwaitAsync<T>(Func<CancellationToken, Task<T>> dispatch)
     {
@@ -50,11 +48,12 @@ internal sealed class EthrOperationDeadline : IDisposable
         return result;
     }
 
-    internal bool CausedCancellation(OperationCanceledException exception)
-        => _timer.IsCancellationRequested || OwnsElapsedException(exception);
-
-    internal bool OwnsElapsedException(OperationCanceledException exception)
-        => exception is ElapsedException elapsed && ReferenceEquals(elapsed.Deadline, this);
+    // A dependency may cancel while the budget is already exhausted but the
+    // timer callback is still pending. Classify that race by elapsed time.
+    internal bool IsDeadlineCancellation(OperationCanceledException exception)
+        => _timer.IsCancellationRequested
+            || (exception is ElapsedException elapsed && ReferenceEquals(elapsed.Deadline, this))
+            || HasElapsed;
 
     public void Dispose()
     {

@@ -446,10 +446,12 @@ Operations are submitted sequentially — revocations, then additions, then (alw
 owner change, because `changeOwner` strips the current key's authority over any later
 operation. The submitting account must hold ETH for gas; a pre-flight `identityOwner` check
 fails closed *before anything is broadcast* if `ControllerKey` is not the current owner.
-Each Update or Deactivate call uses one monotonic deadline across pre-flight, signing,
-broadcast, and post-transaction readback. Pending awaits observe timer cancellation, and the next dependency
-call checks elapsed time even if the timer callback is delayed. The readback also observes
-its own resolution limit. Once transaction submission begins, failures carry evidence split
+Update and Deactivate validate the DID with the same syntax rules as Resolve before creating
+an RPC client or signing a transaction. Each write has one monotonic deadline across pre-flight,
+signing, broadcast, and readback. Pending awaits observe timer cancellation, and the next
+dependency call checks elapsed time even if the timer callback is delayed. Cancellation from
+an RPC or signer await after budget expiry is reported as a write deadline failure. Caller
+cancellation takes priority. Readback also observes its own resolution limit. Once transaction submission begins, failures carry evidence split
 by what the client actually proved:
 
 - `Exception.Data[DidEthrMethod.LandedTransactionsKey]` is a `string[]` of hashes with observed

@@ -1,5 +1,10 @@
 # Lessons
 
+- When a write is followed by resolution, apply the resolver's DID syntax before acquiring
+  dependencies or broadcasting. Test the invalid forms against each write entry point, and
+  retain a valid mixed-case address control. For dependency cancellation around an elapsed
+  deadline, test both pending and delivered callbacks. (PR #163 review round 3.)
+
 - Check a write deadline before dispatch, then preserve the locally computed hash for an
   attempted send and promote it only on a matching receipt. Record a receipt before rejecting
   a late success. Nested read-back should enforce both remaining budgets and preserve which

@@ -611,16 +611,22 @@ public class Issue109UnobservedTaskTests
             .ToDictionary(s => s.Path, s => (s.Observed, s.Checked));
         inventory.Should().Equal(new Dictionary<string, (int Observed, int Checked)>
         {
-            // Outer resolve and chain-ID fallback waits stay explicit. Other resolver and
-            // write dependencies use the deadline wrapper to check before and after the wait.
-            ["src/NetDid.Method.Ethr/DidEthrMethod.cs"] = (2, 14),
+            // Issue #116 bounds both ResolveFromChainAsync and its dependency waits for
+            // changed(), GetLogsAsync, historical timestamps, and chain-ID fallback. Only
+            // bounding the outer task would retain an inner continuation on a hung RPC and
+            // allow it to resume after abandonment. The outer resolve and chain-ID fallback
+            // use explicit observed waits; other calls use the checked deadline helper.
+            // Issue #117 bounds cache-miss timestamps used for updated and nextUpdate.
+            // Issue #118 bounds the finalized-head lookup used as the cache watermark.
+            ["src/NetDid.Method.Ethr/DidEthrMethod.cs"] = (2, 13),
             ["src/NetDid.Method.Ethr/EthrOperationDeadline.cs"] = (1, 0),
             // Broadcast and receipt processing retain explicit waits to record evidence in
             // order. Preparation uses the checked wrapper for writes, or a caller-token wait
             // for deployments without a write deadline.
             ["src/NetDid.Method.Ethr/Transactions/TransactionPipeline.cs"] = (3, 5),
             ["src/NetDid.Method.Ethr/Deployment/Erc1056Registry.cs"] = (1, 0),
-            // Endpoint bootstrap continues to use its separate deadline and two observed waits.
+            // Issue #119 bounds each bootstrap endpoint's GetChainIdAsync and GetLogsAsync
+            // independently of whether the client cooperates with cancellation.
             ["src/NetDid.Method.Ethr/Rpc/EthrRpcAutoConfig.cs"] = (2, 0),
         }, "removing either wrapper un-bounds a dependency await; update this inventory only " +
            "for a deliberate call-site change");

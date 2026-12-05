@@ -1766,10 +1766,10 @@ public sealed record DidEthrAttribute
 
 Write-path contract (each property pinned by a test):
 
-1. Every operation is validated and its calldata built **before** any RPC traffic; a
-   pre-flight `identityOwner(identity)` call fails closed before anything is broadcast when
-   `ControllerKey` is not the current owner (the contract's `onlyOwner`/`checkSignature`
-   remains the enforcement point).
+1. Update and Deactivate apply the resolver's DID syntax before creating an RPC client or
+   signing a transaction. Every operation is validated and its calldata built before RPC traffic.
+   The pre-flight `identityOwner(identity)` call rejects a `ControllerKey` that is not the current
+   owner before broadcast. The contract's `onlyOwner`/`checkSignature` enforces authorization.
 2. Per transaction: nonce → `eth_estimateGas` (+25 % headroom, hard cap; an estimate
    rejection surfaces as the pre-flight failure it is) → EIP-155 sign → broadcast →
    receipt polling. Strictly sequential, no fire-and-forget.
@@ -1802,8 +1802,10 @@ Write-path contract (each property pinned by a test):
    exception rather than writing through a dependency's potentially hostile `Exception.Data`.
    Carrier construction also does not read virtual diagnostic properties from the dependency
    exception; the original exception is retained only as the inner cause.
-   Caller cancellation retains its exception type;
-   an unrelated dependency `OperationCanceledException` is not mislabeled as the deadline.
+   Caller cancellation retains priority and its exception type. An
+   `OperationCanceledException` from an RPC or signer await observed before budget expiry
+   retains its dependency classification. At or after budget expiry it is reported as a
+   write deadline failure even if timer delivery is pending.
    Validation and pre-flight failures before a local transaction hash exists do not promise
    either evidence key.
 4. Meta-transactions fetch the contract nonce per operation with the generation-correct
