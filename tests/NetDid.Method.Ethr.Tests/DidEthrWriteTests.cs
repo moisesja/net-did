@@ -8,6 +8,7 @@ using NetDid.Method.Ethr.Deployment;
 using NetDid.Method.Ethr.Emulator;
 using NetDid.Method.Ethr.Erc1056;
 using NetDid.Method.Ethr.Rpc;
+using NSubstitute;
 using Xunit;
 
 namespace NetDid.Method.Ethr.Tests;
@@ -40,6 +41,76 @@ public class DidEthrWriteTests
     private static DidEthrMethod MethodFor(IEthereumRpcClient client, bool legacyNonce = false)
         => new(new SingleNetworkRpcFactory("sepolia", client), [Network(legacyNonce)],
             new DefaultKeyGenerator());
+
+    [Theory]
+    [InlineData("DID:ethr", "sepolia", false)]
+    [InlineData("DID:ethr", "sepolia", true)]
+    [InlineData("did:ETHR", "sepolia", false)]
+    [InlineData("did:ETHR", "sepolia", true)]
+    [InlineData("DID:ETHR", "sepolia", false)]
+    [InlineData("DID:ETHR", "sepolia", true)]
+    [InlineData("did:ethr", "sepolia?", false)]
+    [InlineData("did:ethr", "sepolia?", true)]
+    public async Task Issue160_WriteRejectsAnInvalidDidBeforeRpcOrSigning(
+        string didPrefix, string networkName, bool deactivate)
+    {
+        var chain = new EmulatedEthereumChain(Registry);
+        var owner = NewActor();
+        var factory = Substitute.For<IEthereumRpcClientFactory>();
+        factory.GetOrCreate(Arg.Any<EthereumNetworkConfig>()).Returns(chain);
+        var signer = Substitute.For<IRecoverableDigestSigner>();
+        signer.KeyType.Returns(owner.Signer.KeyType);
+        signer.PublicKey.Returns(owner.Signer.PublicKey);
+        signer.SignDigestAsync(default, default).ReturnsForAnyArgs(call =>
+            owner.Signer.SignDigestAsync(call.Arg<ReadOnlyMemory<byte>>(), call.Arg<CancellationToken>()));
+        var method = new DidEthrMethod(factory, [Network() with { Name = networkName }], new DefaultKeyGenerator());
+        var did = $"{didPrefix}:{networkName}:{owner.Address}";
+
+        var resolution = await method.ResolveAsync(did);
+        var write = () => WriteWithDidAsync(method, did, signer, deactivate);
+
+        resolution.ResolutionMetadata.Error.Should().Be("invalidDid");
+        (await write.Should().ThrowAsync<ArgumentException>()).Which.ParamName.Should().Be("did");
+        factory.DidNotReceiveWithAnyArgs().GetOrCreate(default!);
+        await signer.DidNotReceiveWithAnyArgs().SignDigestAsync(default, default);
+        chain.CurrentBlockNumber.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Issue160_WriteAcceptsAValidDidWithAChecksummedAddress(bool deactivate)
+    {
+        var chain = new EmulatedEthereumChain(Registry);
+        var owner = NewActor();
+        var method = MethodFor(chain);
+        var checksummedAddress = EthereumAddress.FromCompressedPublicKey(owner.KeyPair.PublicKey);
+        var did = $"did:ethr:sepolia:{checksummedAddress}";
+
+        await WriteWithDidAsync(method, did, owner.Signer, deactivate);
+        var resolution = await method.ResolveAsync(did);
+
+        chain.CurrentBlockNumber.Should().Be(1);
+        resolution.ResolutionMetadata.Error.Should().BeNull();
+        (resolution.DocumentMetadata!.Deactivated == true).Should().Be(deactivate);
+    }
+
+    private static Task WriteWithDidAsync(
+        DidEthrMethod method, string did, IRecoverableDigestSigner signer, bool deactivate)
+        => deactivate
+            ? method.DeactivateAsync(did, new DidEthrDeactivateOptions { ControllerKey = signer })
+            : method.UpdateAsync(did, new DidEthrUpdateOptions
+            {
+                ControllerKey = signer,
+                AddServices =
+                [
+                    new DidEthrServiceAttribute
+                    {
+                        ServiceType = "MessagingService",
+                        ServiceEndpoint = "https://hub.example.com/messages",
+                    },
+                ],
+            });
 
     // ── Update: direct path ──────────────────────────────────────────────────
 
