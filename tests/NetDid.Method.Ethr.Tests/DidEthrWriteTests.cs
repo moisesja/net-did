@@ -795,9 +795,17 @@ public class DidEthrWriteTests
     {
         var chain = new EmulatedEthereumChain(Registry);
         var owner = NewActor();
-        var blackHole = new InterceptingRpcClient(chain) { SwallowReceipts = true };
+        // The deadline fires at the first receipt poll, after the broadcast: a wall-clock
+        // deadline raced signing and pre-flight, and cost two real seconds per run.
+        var clock = new DeferredClock(TimeSpan.FromMinutes(1));
+        var blackHole = new InterceptingRpcClient(chain)
+        {
+            SwallowReceipts = true,
+            BeforeReceipt = clock.DeliverDeadline,
+        };
         var method = MethodFor(blackHole);
-        method.WriteDeadline = TimeSpan.FromSeconds(2);
+        method.WriteDeadline = clock.Budget;
+        method.WriteTimeProvider = clock;
 
         var act = () => method.UpdateAsync($"did:ethr:sepolia:{owner.Address}",
             new DidEthrUpdateOptions
@@ -885,6 +893,7 @@ public class DidEthrWriteTests
     private sealed class InterceptingRpcClient(EmulatedEthereumChain inner) : IEthereumRpcClient
     {
         public Func<Task>? BeforeSendRawTransaction { get; init; }
+        public Action? BeforeReceipt { get; init; }
         public bool SwallowReceipts { get; init; }
 
         public Task<string> CallAsync(string to, string data, CancellationToken ct = default)
@@ -912,8 +921,11 @@ public class DidEthrWriteTests
         }
 
         public Task<EthereumTransactionReceipt?> GetTransactionReceiptAsync(string transactionHash, CancellationToken ct = default)
-            => SwallowReceipts
+        {
+            BeforeReceipt?.Invoke();
+            return SwallowReceipts
                 ? Task.FromResult<EthereumTransactionReceipt?>(null)
                 : inner.GetTransactionReceiptAsync(transactionHash, ct);
+        }
     }
 }

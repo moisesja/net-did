@@ -132,7 +132,10 @@ public class DefaultVerificationMethodResolverTests
 
         var error = await Assert.ThrowsAsync<ArgumentException>(() => resolver.ResolveKeyAsync(DidUrl));
 
-        error.Message.Should().Contain("invalid length");
+        // The contract is ArgumentException (CHANGELOG 4.1.0, issue #152). Since NetCrypto 2.0,
+        // JwkConverter.ExtractPublicKey rejects the length before the resolver's own check runs,
+        // so the wording is NetCrypto's; both libraries' messages name the curve.
+        error.Message.Should().Contain(curve);
     }
 
     [Theory]
@@ -154,6 +157,50 @@ public class DefaultVerificationMethodResolverTests
         var (resolvedType, resolvedBytes) = Assert.IsType<(KeyType, byte[])>(resolved);
         resolvedType.Should().Be(keyType);
         resolvedBytes.Should().Equal(key.PublicKey);
+    }
+
+    /// <summary>
+    /// NetCrypto 2.0 (its #83) requires full-width EC JWK coordinates (RFC 7518 §6.2.1.2–3). An
+    /// encoder that drops a coordinate's leading zero byte wrote a JWK that 1.x accepted when the
+    /// padded value was on the curve; the resolver now refuses it as <see cref="ArgumentException"/>,
+    /// the #152 contract for a malformed JWK. The control resolves the same key at full width.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NetCrypto2_EcJwkWithTrimmedLeadingZeroCoordinate_ThrowsArgumentException(bool trim)
+    {
+        var generator = new DefaultKeyGenerator();
+        KeyPair? key = null;
+        JsonWebKey? jwk = null;
+        for (var attempt = 0; attempt < 100_000 && jwk is null; attempt++)
+        {
+            var candidate = generator.Generate(KeyType.P256);
+            var candidateJwk = JwkConverter.ToPublicJwk(candidate);
+            if (Base64UrlEncoder.DecodeBytes(candidateJwk.X)[0] == 0x00)
+                (key, jwk) = (candidate, candidateJwk);
+            else
+                candidate.Dispose();
+        }
+        jwk.Should().NotBeNull("about 1 P-256 key in 256 has an x coordinate starting with 0x00");
+        using var keyScope = key;
+        var x = Base64UrlEncoder.DecodeBytes(jwk!.X);
+        var resolver = CreateJwkResolver(new JsonWebKey
+        {
+            Kty = jwk.Kty,
+            Crv = jwk.Crv,
+            X = Base64UrlEncoder.Encode(trim ? x[1..] : x),
+            Y = jwk.Y
+        });
+
+        if (trim)
+        {
+            await Assert.ThrowsAsync<ArgumentException>(() => resolver.ResolveKeyAsync(DidUrl));
+            return;
+        }
+
+        var (_, resolvedBytes) = Assert.IsType<(KeyType, byte[])>(await resolver.ResolveKeyAsync(DidUrl));
+        resolvedBytes.Should().Equal(key!.PublicKey);
     }
 
     [Fact]

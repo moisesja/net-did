@@ -40,6 +40,6 @@ Security issues in the following areas are in scope:
 ## Best Practices for Users
 
 - Never log or serialize private key material
-- Use `IKeyStore` implementations backed by HSM or secure enclaves in production
-- The included `InMemoryKeyStore` is for development and testing only
+- Use `ICapableKeyStore` (NetCrypto) implementations backed by HSM or secure enclaves in production
+- NetCrypto's `CapableInMemoryKeyStore` is for development and testing only
 - Validate DID Documents from untrusted sources before trusting verification methods

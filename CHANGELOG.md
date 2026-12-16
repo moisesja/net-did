@@ -7,6 +7,99 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Dependency upgrades: NetCrypto 2.0.0, DataProofsDotnet.Core 2.1.0, NetCid 1.7.0.** These raise
+  the minimum versions NetDid's packages declare. NetDid's own public API is unchanged, but it
+  exposes NetCrypto types (`ISigner`, `IRecoverableDigestSigner`, `KeyType`, `KeyPair`), and
+  NetCrypto 2.0.0 is a major release that removes public types. **This is breaking for some
+  consumers, so the next NetDid release should be a major version (5.0.0).**
+  - **`NetCrypto` 1.9.1 → 2.0.0**
+    ([release notes](https://github.com/OpaqAI/crypto-dotnet/blob/v2.0.0/CHANGELOG.md)).
+    - **The alias-only key-store layer is removed:** `IKeyStore`, `InMemoryKeyStore` and
+      `KeyStoreSigner`. NetDid never used it, but its README, PRD and SECURITY.md documented it.
+      Code that used it moves to `ICapableKeyStore` (`CapableInMemoryKeyStore` for tests). Its
+      `CreateSignerAsync(alias, instanceId, algorithm)` returns a `KeyInstanceSigner` bound to one key
+      instance. NetCrypto's release notes map every removed member to its replacement. A store-backed
+      signer works wherever a DID method takes an `ISigner`. A secp256k1 signer created with
+      `KeyStoreAlgorithms.Es256K` is also the `IRecoverableDigestSigner` that did:ethr takes. After an
+      alias is deleted and re-created, a signer for the old instance throws `KeyNotFoundException`
+      instead of signing with the new key. did:webvh Update propagates that exception. did:ethr
+      reports it as `EthereumInteractionException` with the store's exception as `InnerException`, and
+      broadcasts nothing. New `KeyStoreSignerTests` (did:webvh and did:ethr) and
+      `ReadmeKeyStoreExampleTests` pin this. The 15 `InMemoryKeyStoreTests`, which tested NetCrypto's
+      removed type rather than NetDid, are removed.
+    - **Update NetCrypto's dependents together.** A package compiled against NetCrypto 1.x that
+      uses a removed type fails at run time (`TypeLoadException` or `MissingMethodException`) once
+      NetDid raises NetCrypto to 2.0.0. Move such a package to a release built against 2.0.0.
+      DataProofsDotnet.Core 2.1.0 is not affected even though it was compiled against NetCrypto 1.7.1:
+      a metadata scan of its IL found every NetCrypto type and member it references in 2.0.0, with
+      the same signature.
+    - **Resolution: an EC JWK with a trimmed coordinate is refused.**
+      `DefaultVerificationMethodResolver.ResolveKeyAsync` now refuses an EC JWK whose `x` or `y` is
+      shorter than the curve's coordinate width (RFC 7518 §6.2.1.2–3) and raises `ArgumentException`,
+      the 4.1.0 (#152) contract for a malformed JWK. An encoder that drops a coordinate's leading zero
+      bytes produces such JWKs for about 1 key in 128 on P-256 and secp256k1. 4.1.0 accepted them when
+      the padded point was on the curve. Re-encode such keys with full-width coordinates, which
+      `JwkConverter.ToPublicJwk` already writes. Pinned by
+      `NetCrypto2_EcJwkWithTrimmedLeadingZeroCoordinate_ThrowsArgumentException`, which fails against
+      1.9.1. A wrong-length Ed25519 or X25519 JWK still raises `ArgumentException`, but the message is
+      now NetCrypto's ("The X25519 public key cannot be 64 bytes."), because NetCrypto rejects the
+      key before the resolver's own check runs.
+    - **Signing.** `IRecoverableDigestSigner.SignDigestAsync` no longer promises RFC 6979
+      determinism; NetCrypto's own signers stay deterministic. `KeyPairSigner.SignDigestAsync` now
+      checks that its signature recovers to its public key. Neither change affects did:ethr, which
+      signs each transaction once, checks that the signature recovers to the sender, and normalizes
+      it to low-S before encoding.
+    - **If you use the `ICryptoProvider` that `AddNetDid()` registers** (through `AddNetCrypto()`),
+      `Verify` now returns `false` for a secp256k1 key in SEC1 hybrid encoding (`0x06`/`0x07`). It
+      also accepts only strict DER for P-256, P-384 and P-521 DER signatures. NetDid itself verifies
+      neither.
+  - **`DataProofsDotnet.Core` 1.4.0 → 2.1.0**
+    ([release notes](https://github.com/moisesja/dataproofs-dotnet/blob/v2.1.0/CHANGELOG.md)).
+    2.0.0's breaking changes and its security fix (GHSA-6fxh-mc39-94vc) are in the RDFC and
+    bbs-2023 suites, which NetDid does not register. did:webvh uses only `eddsa-jcs-2022`, and its
+    signed bytes do not change. 2.1.0's JCS suites refuse two inputs: a secured document whose
+    `@context` is `null`, and proof options that carry `@context` over a document without one.
+    NetDid signs log entries and witness proofs with neither. A did:webvh log written by
+    DataProofsDotnet 0.1.0-preview.1 still verifies (`DataProofsUpgradeCompatibilityTests`).
+    **Update every DataProofsDotnet package together:** if you reference `DataProofsDotnet.Legacy`,
+    `.Jose` or `.Rdfc` directly, move it to 2.1.0 as well.
+  - **`NetCid` 1.6.0 → 1.7.0**
+    ([release notes](https://github.com/OpaqAI/net-cid/blob/v1.7.0/CHANGELOG.md)). It adds API and
+    fixes trimming and native AOT. `JcsCanonicalizer` now canonicalizes a `JsonValue` that wraps a
+    CLR object using that value's own `JsonTypeInfo`. NetDid canonicalizes only parsed `JsonElement`
+    values, so SCIDs and entry hashes are unchanged.
+  - **Other packages.** `Microsoft.Extensions.*` 10.0.14 → 10.0.16. These stay on the 10.0 line,
+    which matches NetDid's `net10.0` target and NetCrypto's own dependency. Also
+    `Microsoft.IdentityModel.Tokens` 8.23.0 → 8.25.0 and `Microsoft.SourceLink.GitHub` 10.0.403 →
+    10.0.405. Test only: `Microsoft.NET.Test.Sdk` 18.13.0, `Microsoft.CodeAnalysis.CSharp` 5.13.0,
+    `xunit.v3.mtp-off` 4.0.4, `xunit.runner.visualstudio` 4.0.2, `coverlet.collector` 10.1.1 and
+    `Testcontainers` 4.17.0.
+
+### Fixed
+
+- **Flaky did:ethr deadline tests.** Four tests set a short wall-clock `WriteDeadline` (25 ms to
+  2 s) and asserted evidence that exists only if signing and pre-flight finished before it fired: an
+  in-flight hash, or a confirmed receipt. Under full-suite load the deadline could fire before
+  the broadcast. `Issue109_TokenIgnoringHangingReceipt_StillCannotOutliveWriteDeadline` failed this
+  way in 1 of 9 full runs after the NetCrypto upgrade added a recovery check to signing. The tests now
+  use a shared `DeferredClock` test helper that delivers the deadline at the checkpoint each test
+  names. A 300 ms delay injected before signing now fails three of the old tests and none of the
+  new ones. The tests are `Issue109_TokenIgnoringHangingReceipt_StillCannotOutliveWriteDeadline`,
+  `Update_ReceiptNeverArrives_FailsOnTheWriteDeadline`,
+  `Issue107_InternalDeadlineWhileReceiptPending_ReportsInFlightHash` and
+  `Issue107_DeadlineIncludesNonCooperativePostWriteReadback`. Test-only change.
+
+### Documentation
+
+- README, PRD (§4 and §11) and SECURITY.md now document NetCrypto 2.0's `ICapableKeyStore`,
+  `CapableInMemoryKeyStore` and `KeyInstanceSigner` instead of the removed key-store layer. The
+  README's "Key Store" example is now a test. PRD §11.2 no longer lists a `FileSystemKeyStore`,
+  which was never implemented. Its source tree no longer lists crypto interfaces and an `Encoding/`
+  folder that moved to NetCrypto and NetCid in 2.0.0. Links to NetCrypto point to
+  `github.com/OpaqAI/crypto-dotnet`.
+
 ## [4.1.0] - 2026-12-04
 
 ### Security

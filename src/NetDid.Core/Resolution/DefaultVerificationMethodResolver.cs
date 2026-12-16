@@ -55,6 +55,8 @@ public sealed class DefaultVerificationMethodResolver : IVerificationMethodResol
         if (vm.PublicKeyJwk is not null)
         {
             var (keyType, publicKey) = JwkConverter.ExtractPublicKey(vm.PublicKeyJwk);
+            // NetCrypto >= 2.0 already rejects wrong-length keys inside ExtractPublicKey. This check
+            // stays as the resolver's own boundary so the contract does not rest on a dependency.
             if (!keyType.IsValidKeyLength(publicKey.Length))
                 throw new ArgumentException($"JWK public key has an invalid length for {keyType}.");
 

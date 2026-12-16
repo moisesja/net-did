@@ -41,7 +41,7 @@
 
 NetDid is an open-source .NET 10 library that provides a unified, specification-compliant interface for creating, resolving, updating, and deactivating Decentralized Identifiers. Currently implemented: `did:key`, `did:peer`, `did:webvh`, and `did:ethr` — all with their full specified CRUD surface (did:ethr includes on-chain Update/Deactivate and relayed meta-transactions).
 
-The library generates cryptographic keys using well-tested elliptic curve algorithms but delegates key storage and lifecycle management to the consuming application through a pluggable `IKeyStore` interface. This separation ensures that NetDid remains focused on DID operations while allowing developers to integrate their own HSM, vault, or file-based key management solution.
+The library generates cryptographic keys using well-tested elliptic curve algorithms but delegates key storage and lifecycle management to the consuming application through NetCrypto's pluggable `ICapableKeyStore` interface. This separation ensures that NetDid remains focused on DID operations while allowing developers to integrate their own HSM, vault, or file-based key management solution.
 
 > **Note**: W3C DID Test Suite conformance testing is planned but not yet implemented. The current test suite validates DID document structure, serialization, and method-specific behavior through unit tests.
 
@@ -51,7 +51,7 @@ The library generates cryptographic keys using well-tested elliptic curve algori
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Spec Compliance**             | 100% compliant with W3C DID Core 1.0 and each method's published specification. No shortcuts, no partial implementations.                                                                                          |
 | **W3C Test Suite Pass** _(planned)_ | Every DID method implementation should pass the W3C DID Test Suite conformance categories. Not yet integrated — tracked as a future milestone.                                                                   |
-| **Key Generation, Not Storage** | Generate and restore keys across Ed25519, secp256k1, P-256, P-384, P-521, X25519, and BLS12-381 (G1/G2). Storage is the caller's responsibility via `IKeyStore`.                                                  |
+| **Key Generation, Not Storage** | Generate and restore keys across Ed25519, secp256k1, P-256, P-384, P-521, X25519, and BLS12-381 (G1/G2). Storage is the caller's responsibility via `ICapableKeyStore`.                                           |
 | **Pluggable Everything**        | Key stores, HTTP clients, Ethereum RPC providers — all injectable.                                                                                                                                                 |
 | **Zero Opinions on Frameworks** | No dependency on ASP.NET, no DI container requirement. Pure library with optional DI extensions.                                                                                                                   |
 | **Test-Driven**                 | Every public API surface covered by unit tests. Integration tests against real networks (testnets) planned for `did:webvh` and `did:ethr`.                                                                        |
@@ -59,7 +59,7 @@ The library generates cryptographic keys using well-tested elliptic curve algori
 
 ### 1.3 Non-Goals
 
-- **Key vault implementation**: NetDid does NOT ship a production key store. It ships an `InMemoryKeyStore` for testing and development only.
+- **Key vault implementation**: NetDid does NOT ship a production key store. NetCrypto ships `CapableInMemoryKeyStore` for testing and development only.
 - **Verifiable Credentials**: VC issuance/verification is out of scope. NetDid provides the identity layer that VC libraries build on.
 - **DID method registration**: NetDid does not run a DID registrar service. It provides the programmatic building blocks.
 - **Wallet UI**: No UI components.
@@ -126,7 +126,7 @@ Each method implements the standard DID CRUD lifecycle, but the mechanics differ
 │                                                              │
 │  ┌─────────────────────────────────────────────────────────┐  │
 │  │              Key Management Abstraction                  │  │
-│  │  ISigner, IKeyStore (pluggable), KeyPair, KeyType enum   │  │
+│  │  ISigner, ICapableKeyStore (pluggable), KeyPair, KeyType │  │
 │  └─────────────────────────────────────────────────────────┘  │
 └──────────────────────────────────────────────────────────────┘
 
@@ -563,14 +563,14 @@ for each method.
 
 > **Architecture note (v2.0.0): cryptography is externalized.** As of v2.0.0, NetDid contains
 > **no cryptographic primitives, signers, key models, JWK conversion, KDF, BBS, JCS, or native
-> code**. All of it is provided by the **[NetCrypto](https://github.com/moisesja/crypto-dotnet)**
+> code**. All of it is provided by the **[NetCrypto](https://github.com/OpaqAI/crypto-dotnet)**
 > package and consumed through NetDid's DID-method APIs:
 >
 > - **NetCrypto** (`NetCrypto` namespace) supplies `KeyType`, `KeyTypeExtensions`,
->   `IKeyGenerator`/`DefaultKeyGenerator`, `ISigner`/`KeyPairSigner`/`KeyStoreSigner`,
+>   `IKeyGenerator`/`DefaultKeyGenerator`, `ISigner`/`KeyPairSigner`/`KeyInstanceSigner`,
 >   `ICryptoProvider`/`DefaultCryptoProvider`, `IBbsCryptoProvider`/`DefaultBbsCryptoProvider`
 >   (+ the native BBS payload, transitively), `EcPointValidator`, `EcdsaSignatureFormat`,
->   `ConcatKdf`, `JwkConverter`, `IKeyStore`/`InMemoryKeyStore`, `KeyPair`/`StoredKeyInfo`/
+>   `ConcatKdf`, `JwkConverter`, `ICapableKeyStore`/`CapableInMemoryKeyStore`, `KeyPair`/`StoredKeyInfo`/
 >   `PublicKeyReference`. Register them with `services.AddNetCrypto()`.
 > - **NetCid** supplies multiformats (`Multibase`/`Multicodec`/`Multihash`/`Multikey`) and the
 >   `JcsCanonicalizer` (RFC 8785) used for SCID/entryHash computation.
@@ -712,7 +712,7 @@ public interface ISigner
 }
 ```
 
-Two factory implementations are provided:
+Two implementations are provided. `KeyPairSigner` wraps a raw `KeyPair` (simple path):
 
 ```csharp
 /// Wraps a raw KeyPair for in-memory signing (simple path).
@@ -738,29 +738,14 @@ public sealed class KeyPairSigner : ISigner
     }
 }
 
-/// Wraps a key store alias for HSM/vault-backed signing (secure path).
-/// The private key never leaves the store.
-public sealed class KeyStoreSigner : ISigner
-{
-    private readonly IKeyStore _store;
-    private readonly string _alias;
-
-    public KeyStoreSigner(IKeyStore store, string alias, KeyType keyType, byte[] publicKey)
-    {
-        _store = store;
-        _alias = alias;
-        KeyType = keyType;
-        PublicKey = publicKey;
-    }
-
-    public KeyType KeyType { get; }
-    public ReadOnlyMemory<byte> PublicKey { get; }
-    public string MultibasePublicKey => MultibaseEncoder.Encode(MulticodecEncoder.Prefix(KeyType, PublicKey.Span));
-
-    public Task<byte[]> SignAsync(ReadOnlyMemory<byte> data, CancellationToken ct = default)
-        => _store.SignAsync(_alias, data, ct);
-}
 ```
+
+`KeyInstanceSigner` (secure path) is what `ICapableKeyStore.CreateSignerAsync(alias, instanceId, algorithm)`
+returns. It signs through the store, so the private key never leaves it, and it is bound to one key
+instance: after the alias is deleted and re-created, it throws `KeyNotFoundException` instead of signing
+with the new key. A secp256k1 `KeyInstanceSigner` is also an `IRecoverableDigestSigner`, which did:ethr
+writes take. NetCrypto owns both types; see its README and CHANGELOG (2.0.0 removed the alias-only
+`IKeyStore`/`InMemoryKeyStore`/`KeyStoreSigner`).
 
 **Why ISigner exists**: Without it, every DID method option type would need a `KeyPair` property — which forces callers to extract private key bytes and passes them across API boundaries. This makes HSM, Azure Key Vault, AWS KMS, and hardware authenticator integrations impossible, since those systems never expose private key material. With `ISigner`, the method implementation calls `signer.SignAsync(data)` without knowing or caring whether the key is in-memory or in a hardware enclave.
 
@@ -768,12 +753,10 @@ public sealed class KeyStoreSigner : ISigner
 // Simple path — raw key pair:
 var signer = new KeyPairSigner(keyPair, cryptoProvider);
 
-// HSM path — key never leaves the vault:
+// HSM path — key never leaves the vault, and the signer is bound to one key instance:
 var info = await keyStore.GetInfoAsync("my-update-key");
-var signer = new KeyStoreSigner(keyStore, "my-update-key", info.KeyType, info.PublicKey);
-
-// Or use the convenience factory on IKeyStore:
-var signer = await keyStore.CreateSignerAsync("my-update-key");
+var signer = await keyStore.CreateSignerAsync(
+    "my-update-key", info!.InstanceId, KeyStoreAlgorithms.Ed25519);
 ```
 
 /// BBS+ signature operations (multi-message, selective disclosure, ZKPs).
@@ -821,7 +804,7 @@ byte[] Sign(ReadOnlySpan<byte> privateKey, IReadOnlyList<byte[]> messages);
 - **P-384**: `System.Security.Cryptography.ECDsa` with `ECCurve.NamedCurves.nistP384`. Native .NET support, no third-party dependency needed.
 - **secp256k1**: `System.Security.Cryptography.ECDsa` with explicit curve parameters (secp256k1 is not a named curve in .NET), or `NBitcoin.Secp256k1` for a battle-tested implementation with Ethereum-compatible signing (recoverable signatures with v, r, s).
 - **BLS12-381 (G1/G2)**: No native .NET support. Uses `Nethermind.Crypto.Bls` v1.0.5 (C# wrapper around the Supranational `blst` library, Apache 2.0). The `blst` library is the most widely deployed and audited BLS12-381 implementation (used by Ethereum 2.0 consensus clients). Nethermind exposes full pairing primitives: `SecretKey` (keygen, import/export), `P1`/`P2` (point operations, hash-to-curve, sign), `P1Affine`/`P2Affine` (decode, group check, compress), `Pairing` (aggregate, commit, final verify), `Scalar` (field arithmetic), and `PT` (Miller loop, final exponentiation). Key generation uses `SecretKey.Keygen(ikm)` for G1 and `P2.Generator().Mult(scalar)` for G2 (since P2 lacks `FromSk()`). Signature verification uses `Pairing.Aggregate` + `Pairing.Commit` + `Pairing.FinalVerify` with DST `BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_NUL_`.
-- **BBS+ Signatures**: Provided by **NetCrypto** (`IBbsCryptoProvider`/`DefaultBbsCryptoProvider`) via a Rust FFI shim (the `zkryptium-ffi` crate in the [crypto-dotnet](https://github.com/moisesja/crypto-dotnet) repository) wrapping the [zkryptium](https://github.com/Cybersecurity-LINKS/zkryptium) crate (Apache 2.0, IETF draft-irtf-cfrg-bbs-signatures-10, BLS12-381-SHA-256 ciphersuite). The shim compiles to a `cdylib` consumed via .NET `[LibraryImport]` P/Invoke; the per-RID native binaries flow into NetDid transitively through the NetCrypto NuGet package (no build step in this repository). BBS+ keys use the same BLS12-381 scalar field as BLS keys (SK: 32 bytes, PK: 96 bytes G2 point), generated via the BBS+-specific `KeyGen` algorithm from the IETF draft. Signatures are 80 bytes; selective-disclosure proofs are variable-length.
+- **BBS+ Signatures**: Provided by **NetCrypto** (`IBbsCryptoProvider`/`DefaultBbsCryptoProvider`) via a Rust FFI shim (the `zkryptium-ffi` crate in the [crypto-dotnet](https://github.com/OpaqAI/crypto-dotnet) repository) wrapping the [zkryptium](https://github.com/Cybersecurity-LINKS/zkryptium) crate (Apache 2.0, IETF draft-irtf-cfrg-bbs-signatures-10, BLS12-381-SHA-256 ciphersuite). The shim compiles to a `cdylib` consumed via .NET `[LibraryImport]` P/Invoke; the per-RID native binaries flow into NetDid transitively through the NetCrypto NuGet package (no build step in this repository). BBS+ keys use the same BLS12-381 scalar field as BLS keys (SK: 32 bytes, PK: 96 bytes G2 point), generated via the BBS+-specific `KeyGen` algorithm from the IETF draft. Signatures are 80 bytes; selective-disclosure proofs are variable-length.
 - **JCS (JSON Canonicalization Scheme)**: Required for `eddsa-jcs-2022` Data Integrity Proofs used by did:webvh. Implements RFC 8785 deterministic JSON serialization. Use a custom implementation or port — no widely-adopted .NET library exists. The canonicalization must handle Unicode normalization, number serialization (IEEE 754 double), and property ordering as specified by RFC 8785.
 
 ### 4.5 Multicodec & Multibase
@@ -2668,59 +2651,41 @@ public interface IVerificationRelationshipResolver
 
 ## 11. Pluggable Key Management
 
-### 11.1 IKeyStore Interface
+### 11.1 ICapableKeyStore Interface
 
-NetDid generates keys via `IKeyGenerator` but does NOT store them. The caller provides an `IKeyStore` implementation for persistent key management. The interface is designed around a critical constraint: **private key material may never be extractable** (HSMs, Azure Key Vault, AWS KMS, hardware authenticators).
+NetDid generates keys via `IKeyGenerator` but does NOT store them. Persistent key management is the
+caller's, through NetCrypto's `ICapableKeyStore`. The interface is designed around one constraint:
+**private key material may never be extractable** (HSMs, Azure Key Vault, AWS KMS, hardware
+authenticators). NetDid does not define a key-store interface of its own; it consumes the `ISigner` and
+`IRecoverableDigestSigner` a store hands out (§11.4).
 
-```csharp
-public interface IKeyStore
-{
-    /// Generate a new key pair inside the store. For HSM-backed stores, the private
-    /// key is created within the secure enclave and never leaves it.
-    /// Returns metadata including the public key (always safe to expose).
-    Task<StoredKeyInfo> GenerateAsync(string alias, KeyType keyType, CancellationToken ct = default);
+The interface, its contract and its error taxonomy are NetCrypto's; its README ("Implementing a capable
+key store") is the reference. The properties NetDid relies on:
 
-    /// Import an externally-generated key pair into the store.
-    /// For HSMs that prohibit import, this throws NotSupportedException.
-    Task<StoredKeyInfo> ImportAsync(string alias, KeyPair keyPair, CancellationToken ct = default);
+- **Every operation names the key instance.** `GenerateAsync` and `ImportAsync` return a
+  `StoredKeyInfo` whose `InstanceId` identifies that key; `GetInfoAsync(alias)` and `ListKeysAsync()`
+  are how a caller rediscovers it. Signing, digest signing, key agreement, deletion and
+  `CreateSignerAsync(alias, instanceId, algorithm)` all take the instance id, so after an alias is deleted
+  and re-created, a stale request fails with `KeyNotFoundException` instead of using the new key.
+- **Public metadata only.** `StoredKeyInfo` carries the alias, instance id, key type and public key,
+  never private key material. There is no "get key pair" operation.
+- **Mutations are idempotent.** `GenerateAsync`, `ImportAsync` and `DeleteAsync` take a caller-minted
+  `KeyOperationId`, so a retried request replays its recorded result instead of acting twice.
+- **The algorithm is explicit.** A signer is created for one advertised algorithm
+  (`KeyStoreAlgorithms.Ed25519`, `Es256K`, `Es256Der`, ...), which fixes the signature encoding.
 
-    /// Get public key and metadata for a stored key. The private key is never exposed.
-    Task<StoredKeyInfo?> GetInfoAsync(string alias, CancellationToken ct = default);
-
-    /// Sign data using a stored key. The private key never leaves the store.
-    Task<byte[]> SignAsync(string alias, ReadOnlyMemory<byte> data, CancellationToken ct = default);
-
-    /// Create an ISigner backed by this store for the given key alias.
-    /// This is the primary integration point with DID method APIs.
-    Task<ISigner> CreateSignerAsync(string alias, CancellationToken ct = default);
-
-    /// List all stored key aliases.
-    Task<IReadOnlyList<string>> ListAsync(CancellationToken ct = default);
-
-    /// Delete a key by alias.
-    Task<bool> DeleteAsync(string alias, CancellationToken ct = default);
-}
-
-/// Metadata about a stored key. Never contains private key material.
-public sealed record StoredKeyInfo
-{
-    public required string Alias { get; init; }
-    public required KeyType KeyType { get; init; }
-    public required byte[] PublicKey { get; init; }
-
-    /// The multicodec-prefixed, multibase-encoded public key.
-    public string MultibasePublicKey => MultibaseEncoder.Encode(MulticodecEncoder.Prefix(KeyType, PublicKey));
-}
-```
-
-> **Key design decision**: The old `GetAsync(alias) → KeyPair?` method has been removed. Returning a `KeyPair` (which contains `PrivateKey` bytes) would make HSM integration impossible — the entire point of an HSM is that private key material never leaves the device. Instead, `GetInfoAsync` returns only public metadata, and `SignAsync`/`CreateSignerAsync` provide signing without key extraction.
+> **Key design decision**: The store returns signers, not keys. Returning a `KeyPair` (which contains
+> `PrivateKey` bytes) would make HSM integration impossible: the point of an HSM is that private key
+> material never leaves the device. `GetInfoAsync` returns only public metadata, and `SignAsync` /
+> `CreateSignerAsync` sign without key extraction.
 
 ### 11.2 Provided Implementations
 
-| Implementation       | Purpose                                                                           | Production Use?     |
-| -------------------- | --------------------------------------------------------------------------------- | ------------------- |
-| `InMemoryKeyStore`   | Dictionary-backed, for unit tests and development                                 | ❌ Testing only     |
-| `FileSystemKeyStore` | Encrypted JSON files in a directory (DPAPI on Windows, file permissions on Linux) | ⚠️ Development only |
+| Implementation            | Purpose                                                                 | Production Use? |
+| ------------------------- | ----------------------------------------------------------------------- | --------------- |
+| `CapableInMemoryKeyStore` | NetCrypto's in-process reference store, for unit tests and development | ❌ Testing only |
+
+NetDid ships no key store of its own.
 
 ### 11.3 Expected Third-Party Implementations
 
@@ -2735,7 +2700,9 @@ The interface is designed to be easily adapted to:
 
 ### 11.4 Key Store in DID Operations
 
-All DID method option types that require signing accept an `ISigner` — never a raw `KeyPair`. This is the single integration point between key management and DID operations:
+All DID method option types that require signing accept an `ISigner` (did:ethr: an
+`IRecoverableDigestSigner`) — never a raw `KeyPair`. This is the single integration point between key
+management and DID operations:
 
 **Simple path** — caller has a raw key pair (testing, development, software-managed keys):
 
@@ -2755,20 +2722,30 @@ var result = await didWebVhMethod.CreateAsync(new DidWebVhCreateOptions
 
 ```csharp
 // Key generated inside the HSM (private key never exposed):
-var keyInfo = await keyStore.GenerateAsync("webvh-update-key", KeyType.Ed25519);
+var created = await keyStore.GenerateAsync(new KeyGenerateRequest(
+    new KeyOperationId(Guid.NewGuid().ToString("N")), "webvh-update-key", KeyType.Ed25519));
 
-// Create an ISigner that delegates signing to the HSM:
-var signer = await keyStore.CreateSignerAsync("webvh-update-key");
+// Create an ISigner bound to that key instance; signing happens inside the HSM:
+var signer = await keyStore.CreateSignerAsync(
+    "webvh-update-key", created.Info.InstanceId, KeyStoreAlgorithms.Ed25519);
 
 var result = await didWebVhMethod.CreateAsync(new DidWebVhCreateOptions
 {
     Domain = "alice.example.com",
-    UpdateKey = signer,  // signing happens inside the HSM
+    UpdateKey = signer,
     // ...
 });
 ```
 
-The DID method implementation calls `signer.SignAsync(data)` and `signer.PublicKey` — it never knows or cares whether the key is in-memory or in a hardware enclave. This makes HSM, Azure Key Vault, AWS KMS, and FIDO2 integrations first-class citizens rather than afterthoughts.
+For did:ethr, generate a `KeyType.Secp256k1` key and create the signer with `KeyStoreAlgorithms.Es256K`.
+The returned signer is also an `IRecoverableDigestSigner` and can be `DidEthrUpdateOptions.ControllerKey`.
+A signer fault, such as a stale instance, surfaces as `EthereumInteractionException` with the store's
+exception as `InnerException`, and nothing is broadcast.
+
+The DID method implementation calls `signer.SignAsync(data)` (did:ethr: `SignDigestAsync`) and
+`signer.PublicKey` — it never knows or cares whether the key is in-memory or in a hardware enclave. This
+makes HSM, Azure Key Vault, AWS KMS, and FIDO2 integrations first-class citizens rather than afterthoughts.
+The tests in `KeyStoreSignerTests` (did:webvh and did:ethr) pin this seam.
 
 ---
 
@@ -3278,10 +3255,6 @@ netdid/
 │   │   │   ├── LogChainValidationException.cs
 │   │   │   └── EthereumInteractionException.cs
 │   │   ├── DidContentTypes.cs
-│   │   ├── IKeyGenerator.cs
-│   │   ├── IKeyStore.cs
-│   │   ├── ISigner.cs
-│   │   ├── ICryptoProvider.cs
 │   │   ├── Model/
 │   │   │   ├── Did.cs
 │   │   │   ├── DidDocument.cs
@@ -3303,11 +3276,6 @@ netdid/
 │   │   │                                   # crypto providers, signers, key types, keystore,
 │   │   │                                   # JWK, KDF, BBS + native FFI → NetCrypto package
 │   │   │                                   # JCS canonicalization → NetCid package
-│   │   ├── Encoding/
-│   │   │   ├── MulticodecEncoder.cs
-│   │   │   ├── MultibaseEncoder.cs
-│   │   │   ├── Base58Btc.cs
-│   │   │   └── Base64UrlNoPadding.cs
 │   │   ├── Parsing/
 │   │   │   └── DidParser.cs
 │   │   ├── Serialization/

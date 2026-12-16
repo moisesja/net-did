@@ -526,9 +526,21 @@ public class Issue109UnobservedTaskTests
         // client. Held by the closure so it neither faults nor finalizes.
         var hung = new TaskCompletionSource<EthereumTransactionReceipt?>(
             TaskCreationOptions.RunContinuationsAsynchronously);
-        var client = new TokenIgnoringRpcClient(chain) { ReceiptFactory = () => hung.Task };
+        // The deadline fires when the receipt is requested, after the broadcast, so the
+        // in-flight evidence below cannot depend on how fast preparation ran. A 250 ms
+        // wall-clock deadline used to race signing and pre-flight under full-suite load.
+        var clock = new DeferredClock(TimeSpan.FromMinutes(1));
+        var client = new TokenIgnoringRpcClient(chain)
+        {
+            ReceiptFactory = () =>
+            {
+                clock.DeliverDeadline();
+                return hung.Task;
+            }
+        };
         var method = MethodFor(client);
-        method.WriteDeadline = TimeSpan.FromMilliseconds(250);
+        method.WriteDeadline = clock.Budget;
+        method.WriteTimeProvider = clock;
 
         var act = () => method.UpdateAsync(
             $"did:ethr:sepolia:{owner.Address}",

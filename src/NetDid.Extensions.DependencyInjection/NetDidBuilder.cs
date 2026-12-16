@@ -26,8 +26,8 @@ public sealed class NetDidBuilder
         Services = services;
 
         // Register shared crypto infrastructure (ICryptoProvider, IBbsCryptoProvider,
-        // IKeyGenerator) from NetCrypto. Idempotent via TryAdd; IKeyStore is intentionally
-        // not registered (matches prior behaviour).
+        // IKeyGenerator) from NetCrypto. Idempotent via TryAdd; no ICapableKeyStore is
+        // registered: the key store is the application's (HSM, vault, KMS).
         services.AddNetCrypto();
     }
 

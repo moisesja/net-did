@@ -417,41 +417,4 @@ public class Issue160WriteDeadlineTests
             return signature;
         }
     }
-
-    // Elapsed time and timer delivery are independent so these tests exercise
-    // the completed-task case without depending on when the ThreadPool runs.
-    private sealed class DeferredClock(TimeSpan budget) : TimeProvider
-    {
-        private long _timestamp;
-        private Action? _deliverTimer;
-
-        public TimeSpan Budget => budget;
-        public bool ElapseDuringTimerSetup { get; set; }
-        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
-        public override long GetTimestamp() => _timestamp;
-        public void Advance() => _timestamp += budget.Ticks;
-
-        public void DeliverDeadline()
-        {
-            Advance();
-            _deliverTimer?.Invoke();
-        }
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            dueTime.Should().Be(budget);
-            period.Should().Be(Timeout.InfiniteTimeSpan);
-            if (ElapseDuringTimerSetup)
-                Advance();
-            _deliverTimer = () => callback(state);
-            return new DeferredTimer();
-        }
-
-        private sealed class DeferredTimer : ITimer
-        {
-            public bool Change(TimeSpan dueTime, TimeSpan period) => true;
-            public void Dispose() { }
-            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
-        }
-    }
 }
