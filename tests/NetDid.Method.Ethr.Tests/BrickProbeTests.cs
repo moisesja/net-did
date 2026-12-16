@@ -278,4 +278,55 @@ public class BrickProbeTests
             .Should().ContainSingle()
             .Which.PublicKeyMultibase.Should().Be(valid.MultibasePublicKey);
     }
+
+    /// <summary>
+    /// ethr-did-resolver counts every <c>did/pub/</c> event but builds a verification method only when
+    /// the name matches <c>^did\/(pub|svc)\/(\w+)(\/(\w+))?(\/(\w+))?$</c> (ASCII <c>\w</c>). NetDid
+    /// split the name on <c>/</c> and built a key for any of them, so a controller could show a signing
+    /// key to NetDid verifiers that ethr-did-resolver verifiers do not see (round-7 review). The
+    /// counter is still consumed, so later keys keep the reference's <c>#delegate-N</c> ids.
+    /// </summary>
+    [Theory]
+    [InlineData("did/pub/Ed25519/sigAuth/x/y")]
+    [InlineData("did/pub/Ed25519/sigAuth/he-x")]
+    [InlineData("did/pub/Ed25519/sigAuth/")]
+    [InlineData("did/pub/Ed25519//hex")]
+    [InlineData("did/pub/Ed-25519/veriKey/hex")]
+    public async Task PubAttribute_NameOutsideTheReferenceGrammar_IsCountedButNotAKey(string name)
+    {
+        var chain = new EmulatedEthereumChain(Registry);
+        var (owner, address) = NewRawActor();
+        var did = $"did:ethr:sepolia:{address}";
+        using var hidden = new DefaultKeyGenerator().Generate(KeyType.Ed25519);
+        using var valid = new DefaultKeyGenerator().Generate(KeyType.Ed25519);
+        await PublishRawAttributeAsync(chain, owner, address, name, hidden.PublicKey);
+        var method = await PublishRawAttributeAsync(chain, owner, address, "did/pub/Ed25519/sigAuth/hex", valid.PublicKey);
+
+        var resolved = await method.ResolveAsync(did);
+
+        resolved.ResolutionMetadata.Error.Should().BeNull(name);
+        var keys = resolved.DidDocument!.VerificationMethod!.Where(vm => vm.PublicKeyMultibase is not null).ToList();
+        keys.Should().ContainSingle(name).Which.PublicKeyMultibase.Should().Be(valid.MultibasePublicKey);
+        keys[0].Id.Should().Be($"{did}#delegate-2", "the refused name still consumed counter 1");
+        resolved.DidDocument.VerificationMethod!.Select(vm => vm.Id).Should().NotContain($"{did}#delegate-1",
+            "no verification method of any kind, publicKeyHex included, for a name outside the grammar");
+        resolved.DidDocument.Authentication!.Select(a => a.Reference).Should().Equal(
+            [$"{did}#controller", $"{did}#delegate-2"]);
+    }
+
+    [Theory]
+    [InlineData("did/pub/Ed25519")]
+    [InlineData("did/pub/Ed25519/veriKey")]
+    [InlineData("did/pub/Ed25519/veriKey/hex")]
+    public async Task PubAttribute_NameInsideTheReferenceGrammar_IsAKey(string name)
+    {
+        var chain = new EmulatedEthereumChain(Registry);
+        var (owner, address) = NewRawActor();
+        using var key = new DefaultKeyGenerator().Generate(KeyType.Ed25519);
+        var method = await PublishRawAttributeAsync(chain, owner, address, name, key.PublicKey);
+
+        var resolved = await method.ResolveAsync($"did:ethr:sepolia:{address}");
+
+        resolved.DidDocument!.VerificationMethod!.Should().ContainSingle(vm => vm.PublicKeyMultibase == key.MultibasePublicKey, name);
+    }
 }

@@ -1076,11 +1076,12 @@ public static class DidDocumentSerializer
     {
         // Microsoft.IdentityModel's JsonWebKey reader is not a faithful JSON reader for this purpose:
         // it matches names case-insensitively (last one wins), and a name it recognizes by
-        // ToUpperInvariant but has no branch for (keys, priv, pub, or "u\u017Fe", whose long s
-        // upper-cases to S) is never consumed, so it walks into that member's object or array and
-        // reads the nested members as top-level ones. Either way one JWK could name a different key
-        // for NetDid than for every case-sensitive consumer. RFC 7517 compares names exactly and
-        // ignores unrecognized members. The checks below are local hardening, not RFC requirements.
+        // ToUpperInvariant but has no exact branch for (keys, a wrong-case priv or pub, or "u\u017Fe",
+        // whose long s upper-cases to S) is never consumed, so it walks into that member's object or
+        // array and reads the nested members as top-level ones. Either way one JWK could name a
+        // different key for NetDid than for every case-sensitive consumer. RFC 7517 compares names
+        // exactly and ignores unrecognized members. The checks below are local hardening, not RFC
+        // requirements.
 
         /// <summary>String parameters JsonWebKey models, with their exact JWK names.</summary>
         private static readonly (string Name, Func<JsonWebKey, string?> Read)[] StringParameters =
@@ -1103,8 +1104,10 @@ public static class DidDocumentSerializer
             StringParameters.Select(p => p.Name).Concat(ListParameters.Select(p => p.Name)), StringComparer.Ordinal);
 
         /// <summary>
-        /// Upper-cased names JsonWebKey recognizes: those it consumes, plus KEYS, PRIV and PUB, which
-        /// it recognizes but never consumes.
+        /// Upper-cased names JsonWebKey recognizes: those listed above, plus KEYS (recognized, never
+        /// consumed), and PRIV and PUB. The exact "priv" and "pub" are consumed into JsonWebKey.Priv and
+        /// Pub (AKP keys), which NetDid neither checks nor writes back, so they are refused rather than
+        /// silently dropped from the document.
         /// </summary>
         private static readonly HashSet<string> RecognizedUpperNames = new(
             ConsumedNames.Select(n => n.ToUpperInvariant()).Concat(["KEYS", "PRIV", "PUB"]), StringComparer.Ordinal);

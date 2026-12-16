@@ -22,16 +22,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - With `"crv":"X25519","Crv":"Ed25519"`, NetDid saw a signing key where others saw a key-agreement
     key. A DID controller could show different keys to different verifiers.
   - IdentityModel also recognizes some names by `ToUpperInvariant` without consuming their value:
-    `keys`, `priv`, `pub`, and names that upper-case onto a parameter, such as `"u\u017Fe"` (the long
-    `ſ` upper-cases to `S`). It then reads that member's nested object as top-level members, so
+    `keys`, a wrong-case `priv` or `pub`, and names that upper-case onto a parameter, such as
+    `"u\u017Fe"` (the long `ſ` upper-cases to `S`). It then reads that member's nested object as top-level members, so
     `{"x":A,"keys":{"x":B}}` resolved to key B, and `"keys":{"crv":"X25519"}` changed the key type.
   - `DidDocumentSerializer.Deserialize` (and so did:peer:4 resolution and did:webvh state) now
     refuses, as `JsonException`:
     - a `publicKeyJwk` whose member names are equal ignoring case;
     - one with a name IdentityModel recognizes but does not consume exactly (a lone `"X"` or `"KTY"`,
-      or `keys`, `priv`, `pub`);
-    - one in which any parameter IdentityModel models does not read exactly as written. This last
-      check holds whatever IdentityModel's reader does with names or nesting.
+      or `keys`);
+    - one with `priv` or `pub`. IdentityModel reads these AKP members (post-quantum keys such as
+      ML-DSA, which NetDid does not support) into properties NetDid neither checks nor writes, so
+      4.1.0 accepted such a JWK and dropped its key when the document was written again;
+    - one in which any parameter IdentityModel models does not read exactly as written, including a
+      JSON `null` for a parameter such as `kid`, `use`, `alg`, `x5c` or `oth`, which RFC 7517 types as
+      a string or array. This check holds whatever IdentityModel's reader does with names or
+      nesting.
   - RFC 7517 does not require this; it is local hardening against the case-insensitive reader.
   - A did:peer:4 document with such a JWK fails closed as `notFound`, the existing contract for an
     undecodable did:peer:4 document.
@@ -45,14 +50,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The entry is now skipped like any other undecodable key, and keys published next to it still
     appear.
   - Ed25519, X25519 and Multikey attribute values are now checked before they are base58-encoded:
-    the key length, the EC point for EC types, and a known codec for Multikey. The encoder is
+    the key length, the point for P-256, P-384, P-521 and secp256k1 (BLS12-381 is length-checked
+    only, as its point check needs the native blst library), and a known codec for Multikey. The
+    encoder is
     quadratic in its input: a 64 KiB value took about 8 s per resolution, and a larger one could
     exhaust the resolution deadline (`internalError`). A wrong-length key, which was published as a
     verification method no verifier could use, is now dropped, and so is a Multikey whose codec
-    NetDid does not know.
+    NetDid does not know. ethr-did-resolver keeps such keys, so a `#delegate-N` it lists can be
+    absent in NetDid; the numbering of the others still matches, as the counter is consumed first.
+  - A `did/pub/` name must now match ethr-did-resolver's grammar
+    (`^did\/(pub|svc)\/(\w+)(\/(\w+))?(\/(\w+))?$`, ASCII `\w`) to become a key. NetDid split the name
+    on `/` and built a key for any `did/pub/` name, such as `did/pub/Ed25519/sigAuth/x/y`, which the
+    reference resolver counts but ignores, so a controller could show a signing key to NetDid
+    verifiers that reference verifiers did not see. Such a name still consumes its `#delegate-N`
+    number, as in the reference.
   - Pinned by `BrickProbeTests.Secp256k1Attribute_OffTheCurve_IsSkippedNotBricking`,
-    `OkpOrMultikeyAttribute_NotAValidKey_IsDroppedWithoutEncoding` and
-    `MultikeyAttribute_UnknownCodec_IsDropped_KnownCodecIsKept`.
+    `OkpOrMultikeyAttribute_NotAValidKey_IsDroppedWithoutEncoding`,
+    `MultikeyAttribute_UnknownCodec_IsDropped_KnownCodecIsKept` and the `PubAttribute_Name…` tests.
 - **A JSON `null` could be added to a did:webvh proof without the key.** DataProofsDotnet verifies a
   re-serialization of its proof model, which drops a `null` member (moisesja/dataproofs-dotnet#100).
   - So `"@context": null`, `"expires": null`, `"domain": null`, `"challenge": null`,
@@ -66,8 +80,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `previousProof`, `@context` and `proofValue`. Data Integrity gives each a non-null type.
   - A controller proof with one is `invalidDidLog` on resolution and `FormatException` for Update and
     Deactivate (the existing malformed-proof contract). A witness proof with one makes
-    `did-witness.json` fail to parse (`witnessValidationFailed`), as other malformed witness proofs
-    already do, even beside a valid approval.
+    `did-witness.json` fail to parse, as other malformed witness proofs already do, even beside a
+    valid approval: a version that needs witnessing resolves `witnessValidationFailed`, and a
+    historical resolution's later metadata stops before the first witnessed entry.
   - Extension members keep their `null` values, which the signature already covers.
   - Pinned by `NullProofMemberTests`.
 - **One key had several DID strings in did:key and did:peer.** Resolution decoded any multibase base,
@@ -85,8 +100,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `FormatException`, its contract for a malformed Multikey.
   - A did:peer:2 service block must be canonical base64url without padding. `Convert` ignored the
     unused low bits of the last character, so flipping one gave a second DID for the same document.
-  - Pinned by `MultibaseHeaderTests` (did:key and did:peer), `CanonicalServiceBlockTests` and
-    `MultikeyInAnotherBase_ThrowsFormatException`.
+  - A did:peer:2 identifier must follow its ABNF (`"did:peer:2" 1*element`, `element = "." …`): the
+    separator after `2` is `.`, and no element is empty. Resolution ignored that character and skipped
+    empty elements, so `did:peer:2..V…`, `did:peer:2xV…` and a trailing `.` were aliases. Element
+    order is not checked, because the ABNF allows any order.
+  - did:peer:2 still has spec-allowed variants at the JSON level (abbreviated or full service names,
+    member order, whitespace), so it is not one DID string per document.
+  - Pinned by `MultibaseHeaderTests` (did:key and did:peer), `CanonicalServiceBlockTests`,
+    `Numalgo2GrammarTests` and `MultikeyInAnotherBase_ThrowsFormatException`.
 
 ### Changed
 

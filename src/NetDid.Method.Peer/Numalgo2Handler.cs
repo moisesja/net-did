@@ -79,7 +79,12 @@ internal sealed class Numalgo2Handler
 
     public DidDocument Resolve(string did, string methodSpecificId)
     {
-        // methodSpecificId starts with "2.", skip "2."
+        // The ABNF is "did:peer:2" 1*element, with element = "." ( key / service ): every element is
+        // introduced by '.', and none is empty. Accepting another separator or an empty element gave
+        // one document several DID strings. (The ABNF allows elements in any order, so order is not
+        // checked.)
+        if (methodSpecificId.Length < 3 || methodSpecificId[1] != '.')
+            throw new FormatException("A did:peer:2 identifier is '2' followed by '.'-separated elements.");
         var body = methodSpecificId[2..];
         var segments = body.Split('.');
 
@@ -96,7 +101,8 @@ internal sealed class Numalgo2Handler
 
         foreach (var segment in segments)
         {
-            if (string.IsNullOrEmpty(segment)) continue;
+            if (segment.Length == 0)
+                throw new FormatException("A did:peer:2 element must not be empty.");
 
             var purposeChar = segment[0];
             var rest = segment[1..];

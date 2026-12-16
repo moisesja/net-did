@@ -115,7 +115,8 @@ internal static class Numalgo2ServiceEncoder
 
         var bytes = Convert.FromBase64String(base64);
         // Convert ignores the unused low bits of the last character, so several strings decode to
-        // the same block. Require the one canonical base64url form, so a service has one DID string.
+        // the same block. Require the one canonical base64url form for these bytes. (The JSON itself
+        // is not canonical: the spec allows abbreviated and full names, member order and whitespace.)
         var canonical = Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
         if (!string.Equals(canonical, encoded, StringComparison.Ordinal))
             throw new FormatException("A did:peer:2 service block must be canonical base64url without padding.");

@@ -1,5 +1,13 @@
 # Lessons
 
+- To stop a dependency's parser from reading data differently from the wire, check the result against the input,
+  not a list of the parser's quirks. The first JWK fix refused case-variant names; Microsoft.IdentityModel also
+  recognizes `keys`/`priv`/`pub` and `ToUpperInvariant` matches (`"u\u017Fe"`) without consuming them, and then
+  reads a nested object's members as top-level ones, so `{"x":A,"keys":{"x":B}}` still resolved to B. The fix
+  that holds is an invariant: every parameter the parser models must equal the exact-name member as written.
+  Prove such an invariant independently by disabling the cheaper pre-checks and re-running the attacks.
+  (PR #167 security fixes, round 6.)
+
 - A verify gate that builds with `--no-restore` never sees NuGet audit warnings (NU19xx). For a dependency
   change, run `dotnet restore --force` on both the base and the branch and read the warnings: `main` resolved
   `Microsoft.Bcl.Cryptography` 10.0.2 (high-severity advisory) transitively, and the bump fixed it without anyone

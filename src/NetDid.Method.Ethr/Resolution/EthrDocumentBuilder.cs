@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using NetCid;
 using NetCrypto;
 using NetDid.Core.Model;
@@ -12,7 +13,7 @@ namespace NetDid.Method.Ethr.Resolution;
 /// Builds a W3C DID Document from a list of ERC-1056 events.
 /// Called by DidEthrMethod.ResolveCoreAsync after collecting the event chain.
 /// </summary>
-public static class EthrDocumentBuilder
+public static partial class EthrDocumentBuilder
 {
     // Well-known @context URLs
     private const string DidV1Context       = "https://www.w3.org/ns/did/v1";
@@ -180,10 +181,14 @@ public static class EthrDocumentBuilder
         // Attribute-based key VMs (#delegate-N)
         foreach (var (counter, a) in validAttributes)
         {
-            // Parse: did/pub/{algorithm}/{purpose}/{encoding?}
-            var parts    = a.Name.Split('/');
-            var algorithm = parts.Length > 2 ? parts[2] : "unknown";
-            var purpose   = parts.Length > 3 ? parts[3] : "veriKey";
+            // Parse: did/pub/{algorithm}/{purpose?}/{encoding?}, with the reference's grammar. Every
+            // did/pub/ event consumed a counter above; a name outside the grammar builds no key, as in
+            // ethr-did-resolver, so NetDid never shows a key that reference verifiers do not see.
+            var nameMatch = PubAttributeNameRegex().Match(a.Name);
+            if (!nameMatch.Success)
+                continue;
+            var algorithm = nameMatch.Groups[1].Value;
+            var purpose   = nameMatch.Groups[2].Success ? nameMatch.Groups[2].Value : "veriKey";
             var vmId      = $"{did}#delegate-{counter}";
 
             // A malformed VALUE must degrade this one entry, never the whole document.
@@ -337,14 +342,13 @@ public static class EthrDocumentBuilder
         return ctx;
     }
 
+    // ethr-did-resolver: event.name.match(/^did\/(pub|svc)\/(\w+)(\/(\w+))?(\/(\w+))?$/) for the
+    // pub case: algorithm, then optional purpose and encoding. JavaScript's \w is ASCII-only.
+    [GeneratedRegex(@"^did/pub/([A-Za-z0-9_]+)(?:/([A-Za-z0-9_]+))?(?:/([A-Za-z0-9_]+))?\z")]
+    private static partial Regex PubAttributeNameRegex();
+
     // ── Multibase helpers ─────────────────────────────────────────────────────
 
-    /// <summary>
-    /// Prepends the varint multicodec prefix for <paramref name="keyType"/> then
-    /// base58btc-encodes the result (multibase 'z' prefix).
-    /// Uses <see cref="KeyTypeExtensions.GetMulticodec"/> so the prefix is always
-    /// in sync with the rest of the codebase — no hand-rolled magic numbers.
-    /// </summary>
     /// <summary>
     /// Key bytes from an attribute must be a key of the declared type before they are encoded. The
     /// base58 encoder is quadratic in its input, so an oversized value (a 64 KiB value takes seconds)
@@ -371,6 +375,12 @@ public static class EthrDocumentBuilder
         return multicodecPrefixedKey;
     }
 
+    /// <summary>
+    /// Prepends the varint multicodec prefix for <paramref name="keyType"/> then
+    /// base58btc-encodes the result (multibase 'z' prefix).
+    /// Uses <see cref="KeyTypeExtensions.GetMulticodec"/> so the prefix is always
+    /// in sync with the rest of the codebase — no hand-rolled magic numbers.
+    /// </summary>
     private static string EncodeMultibase(byte[] keyBytes, KeyType keyType)
     {
         var code        = keyType.GetMulticodec();          // e.g. 0xed for Ed25519
