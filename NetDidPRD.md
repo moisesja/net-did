@@ -883,7 +883,9 @@ Example: `did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK`
 
 Resolution is entirely deterministic — no network, no state:
 
-1. Parse the DID, extract the multibase-encoded portion.
+1. Parse the DID, extract the multibase-encoded portion. It must begin with `z` (base58-btc): did:key v0.9
+   lists that header for every key type NetDid supports and requires `invalidDid` otherwise, "so that
+   each public key has exactly one `did:key` value".
 2. Multibase-decode, then multicodec-decode to get `(KeyType, rawPublicKey)`.
 3. Build the DID Document:
    - `id`: the DID
@@ -995,6 +997,9 @@ public enum PeerNumalgo { Zero = 0, Two = 2, Four = 4 }
 ```
 
 ### 6.4 Resolve
+
+Keys in numalgo 0 and 2 must be base58-btc (multibase prefix `z`, the ABNF's `transform = "z"`), and so
+must the numalgo 4 long form; another base resolves `invalidDid`, so one key or document has one DID.
 
 Numalgo 0: Same algorithm as did:key — decode the key, build the document.
 
@@ -1116,6 +1121,11 @@ must also be unique under ordinal equality so `previousProof` resolution cannot 
 order. The pipeline resolves `previousProof` references and rejects dangling references; a proof
 whose `expires` is at or before the entry's `versionTime` is expired (verification time is pinned to
 `versionTime`). Other extension members are signature-bound, not generically application-validated.
+A JSON `null` in a member the Data Integrity pipeline models (`id`, `cryptosuite`, `created`, `expires`,
+`verificationMethod`, `proofPurpose`, `challenge`, `domain`, `nonce`, `previousProof`, `@context`,
+`proofValue`) makes the entry invalid (`invalidDidLog`; `FormatException` for Update and Deactivate).
+DataProofsDotnet drops such a `null` before hashing (moisesja/dataproofs-dotnet#100), so it could be added
+without the key, while a conforming verifier rejects it.
 A single-object `proof` container is
 normalized to a one-element array when Update/Deactivate reserialize the log; the proof object's
 JSON itself remains verbatim, so normalization does not change its signature input. The pinned
@@ -1291,7 +1301,7 @@ other version selectors, and log inclusion are part of the cache key.
 7. Validate every explicitly declared witness policy before it can take effect, at genesis and on every later transition. The disabling form is the empty object `{}`. A configured policy MUST contain both `threshold` and a non-empty `witnesses` list; `threshold` MUST be in the inclusive range `1..count(distinct witness ids)`; every id MUST already be Unicode NFC-normalized, MUST be unique under ordinal comparison in that canonical form, MUST be a bare `did:key` DID, and MUST encode an Ed25519 key compatible with `eddsa-jcs-2022`. Missing fields, duplicate or non-canonical ids, zero/negative/out-of-range thresholds, malformed keys, and unsupported key types invalidate the log rather than being coerced to “no witnesses.”
 8. Determine the witness authority for every entry. Genesis is governed by the witness policy it declares. The first later entry that changes from no active witnesses to a configured policy is immediately governed by that new policy and MUST itself be witnessed. Once a policy is active, it governs the entry that lowers, removes, or replaces it, and the replacement takes effect only after that entry is published. If any entry through the requested version requires witnessing, fetch `did-witness.json` and validate cumulative witness coverage against those authorizing policies. `did-witness.json` is a JSON array of `{ "versionId": ..., "proof": [...] }` entries (the member is `proof`, singular, per did:webvh v1.0 — issue #135), parsed strictly: UTF-8, duplicate JSON members rejected, and a parse failure is logged with its reason before resolution reports `witnessValidationFailed`.
 
-   Each witness proof is an `eddsa-jcs-2022` Data Integrity proof with `proofPurpose: assertionMethod` and a verificationMethod in the strict `did:key:<multibase>#<multibase>` form (the bare-DID form is not counted — conforming resolvers discard it), whose input document is `{"versionId": "<versionId>"}` — not the log entry itself. The `versionId` embeds the entry hash that chain validation independently recomputes before witness validation runs, so an approval still binds the full entry content, and the input document is always built from the chain-validated entry's `versionId`, never from the witness file's claimed key. Proofs are verified with their complete wire configuration through the Data Integrity pipeline: signature-bound members such as `expires` and extensions are honored, and an unsigned injected member fails verification. A candidate with `previousProof` is verified with the complete dependency closure found in the same version bucket. Missing, duplicate/ambiguous, repeated, or cyclic references fail closed. A failed aggregate MUST NOT memoize an individually successful dependency as valid; positive dependency verdicts are reusable only after the entire supplied closure verifies. Dependency proofs provide Data Integrity context only: the configured candidate's signer is the sole possible approval, while an unconfigured dependency may be cryptographically verified but is never counted toward the threshold. A syntactically valid proof that cannot be represented by JCS is an invalid proof, not a resolver exception. On the authoring side (Create/Update/Deactivate), such a proof supplied through `WitnessProofs` or `CurrentWitnessContent` is rejected with `ArgumentException` naming that parameter: no eddsa-jcs-2022 verifier can check it, so publishing it would be a dishonest success. The same applies to a null entry, proof list, proof, or `versionId`, and to an unpaired UTF-16 surrogate in a `versionId` or a modeled proof member (issue #145).
+   Each witness proof is an `eddsa-jcs-2022` Data Integrity proof with `proofPurpose: assertionMethod` and a verificationMethod in the strict `did:key:<multibase>#<multibase>` form (the bare-DID form is not counted — conforming resolvers discard it), whose input document is `{"versionId": "<versionId>"}` — not the log entry itself. The `versionId` embeds the entry hash that chain validation independently recomputes before witness validation runs, so an approval still binds the full entry content, and the input document is always built from the chain-validated entry's `versionId`, never from the witness file's claimed key. Proofs are verified with their complete wire configuration through the Data Integrity pipeline: signature-bound members such as `expires` and extensions are honored, and an unsigned injected member fails verification. The exception is a JSON `null` in a modeled member, which the pipeline drops before hashing (moisesja/dataproofs-dotnet#100); NetDid refuses such a witness proof before verification, as for controller proofs. A candidate with `previousProof` is verified with the complete dependency closure found in the same version bucket. Missing, duplicate/ambiguous, repeated, or cyclic references fail closed. A failed aggregate MUST NOT memoize an individually successful dependency as valid; positive dependency verdicts are reusable only after the entire supplied closure verifies. Dependency proofs provide Data Integrity context only: the configured candidate's signer is the sole possible approval, while an unconfigured dependency may be cryptographically verified but is never counted toward the threshold. A syntactically valid proof that cannot be represented by JCS is an invalid proof, not a resolver exception. On the authoring side (Create/Update/Deactivate), such a proof supplied through `WitnessProofs` or `CurrentWitnessContent` is rejected with `ArgumentException` naming that parameter: no eddsa-jcs-2022 verifier can check it, so publishing it would be a dishonest success. The same applies to a null entry, proof list, proof, or `versionId`, and to an unpaired UTF-16 surrogate in a `versionId` or a modeled proof member (issue #145).
 
    A version's proofs may be split across duplicate-`versionId` entries (the ts reference implementation authors one entry per proof) and are aggregated. Semantically identical proofs are deduplicated by the JCS-canonical complete proof object, so whitespace, property order, or parsed-versus-programmatic provenance cannot multiply an approval or grow a republished artifact; signature-bound extensions remain part of identity. Proof-less entries and proofs without the optional `created` member are tolerated and simply contribute no approvals or verify without `created`, respectively. Count a configured witness only after its proof verifies and binds to the exact configured `did:key` signer (never a `verificationMethod` prefix), and count each distinct signer at most once per required entry.
 
@@ -1658,7 +1668,9 @@ public sealed record DidEthrCreateOptions : DidCreateOptions
    - Each `DIDDelegateChanged` adds/removes delegate verification methods (checking `validity` expiration against current block).
    - Each `DIDAttributeChanged` adds/removes attributes:
      - `did/pub/<keyType>/<purpose>/<encoding>` → verification method (with `publicKeyJwk`
-       or `publicKeyMultibase` when the encoding provides full key material)
+       or `publicKeyMultibase` when the encoding provides full key material). Key material the
+       declared algorithm cannot decode, including a secp256k1 value that is not a point on the
+       curve, drops that one verification method; it never makes the DID unresolvable.
      - `did/svc/<serviceType>` → service endpoint. As in ethr-did-resolver, only names matching
        `^did/svc/(\w+)(/\w+)?(/\w+)?$` become services, typed by the first segment, while every
        `did/svc/` event still counts toward the `#service-N` index. The value is decoded as strict
@@ -2223,7 +2235,10 @@ public static class DidDocumentSerializer
     /// Per W3C DID Core §6.3 (JSON-LD consumption): MUST verify @context when
     /// the input is known to be application/did+ld+json.
     /// Malformed JSON throws JsonException. This covers duplicate members, a missing or
-    /// non-string VM controller, a malformed publicKeyJwk, an unpaired UTF-16 surrogate
+    /// non-string VM controller, a malformed publicKeyJwk, a publicKeyJwk whose member names
+    /// differ only in letter case or that names a JWK parameter in the wrong case (IdentityModel
+    /// reads JWK names case-insensitively, RFC 7517 compares them exactly; local hardening),
+    /// an unpaired UTF-16 surrogate
     /// (escaped or raw) in any member name or value, and ill-formed UTF-8 bytes (issues #121,
     /// #145). It also covers shapes DID Core does not allow: a VM or service whose id or type
     /// is missing or not a string; a null or non-object entry in verificationMethod or

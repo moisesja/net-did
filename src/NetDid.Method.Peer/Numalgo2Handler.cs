@@ -171,6 +171,10 @@ internal sealed class Numalgo2Handler
         // Validate the embedded Multikey the same way did:key and numalgo 0 do:
         // decode multibase, decode multicodec, map to KeyType, length-check, EC point-check.
         // The outer resolver distinguishes malformed key data from dependency initialization failures.
+        // The peer DID ABNF fixes transform = "z" (base58-btc); another multibase base would give
+        // one key a second DID string.
+        if (!multibaseKey.StartsWith('z'))
+            throw new FormatException("A did:peer:2 key must be base58-btc (multibase prefix 'z').");
         var decoded = Multibase.Decode(multibaseKey);
         var (codec, rawKey) = Multicodec.Decode(decoded);
         var keyType = KeyTypeExtensions.FromMulticodec(codec);
@@ -199,12 +203,13 @@ internal sealed class Numalgo2Handler
     /// did:peer:2 embeds EC keys as compressed SEC1, as numalgo 0 and did:key do. A signer may
     /// advertise a valid uncompressed point in base58btc (a third-party key store can keep that
     /// form), which resolution would refuse; re-encode it compressed. Every other value is returned
-    /// unchanged, so resolution accepts or refuses it exactly as before.
+    /// unchanged for resolution to accept or refuse.
     /// </summary>
     private static string CompressUncompressedEcKey(string multibaseKey)
     {
         // Only base58btc, the encoding the did:peer spec uses, is rewritten, so the compressed and
-        // uncompressed forms of one key give one DID. Other encodings are left exactly as before.
+        // uncompressed forms of one key give one DID. Another base is left as given, and this
+        // DID's own resolution then refuses it (DecodeKeySegment).
         if (!multibaseKey.StartsWith('z'))
             return multibaseKey;
 

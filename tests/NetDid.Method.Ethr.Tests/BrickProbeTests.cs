@@ -172,4 +172,55 @@ public class BrickProbeTests
         after.DocumentMetadata!.VersionId.Should().Be(before.DocumentMetadata!.VersionId);
         after.DocumentMetadata.Updated.Should().Be(before.DocumentMetadata.Updated);
     }
+
+    /// <summary>Secp256k1 attribute values of the right length that are not points on the curve.</summary>
+    public static TheoryData<string, string> OffCurveSecp256k1Values()
+    {
+        var pair = new DefaultKeyGenerator().Generate(KeyType.Secp256k1);
+        var offCurve = KeyType.Secp256k1.ToUncompressed(pair.PublicKey);
+        offCurve[^1] ^= 0x01;
+        var xAtLeastP = new byte[65];
+        xAtLeastP[0] = 0x04;
+        Array.Fill(xAtLeastP, (byte)0xFF, 1, 32);
+        // A compressed point whose x has no y on the curve: about half of all x values.
+        var noY = new byte[33];
+        noY[0] = 0x02;
+        for (byte x = 1; KeyType.Secp256k1.IsValidEcPoint(noY) || noY[^1] == 0; x++)
+            noY[^1] = x;
+        return new TheoryData<string, string>
+        {
+            { "uncompressed point off the curve", Convert.ToHexString(offCurve) },
+            { "uncompressed point with x >= p", Convert.ToHexString(xAtLeastP) },
+            { "compressed x with no point", Convert.ToHexString(noY) },
+        };
+    }
+
+    /// <summary>
+    /// One off-curve secp256k1 key attribute used to make the whole DID resolve as
+    /// <c>internalError</c>: <c>JwkConverter.ToPublicJwk</c> refuses the point with
+    /// <c>CryptographicException</c>, which the builder's per-attribute skip did not catch. Only
+    /// the identity owner can write the attribute, but it outlives an ownership transfer for its
+    /// validity period. The entry is now skipped like any other undecodable key, and a valid key
+    /// published next to it still appears.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(OffCurveSecp256k1Values))]
+    public async Task Secp256k1Attribute_OffTheCurve_IsSkippedNotBricking(string label, string valueHex)
+    {
+        var chain = new EmulatedEthereumChain(Registry);
+        var (owner, address) = NewRawActor();
+        var did = $"did:ethr:sepolia:{address}";
+        var validKey = new DefaultKeyGenerator().Generate(KeyType.Secp256k1).PublicKey;
+        await PublishRawAttributeAsync(chain, owner, address,
+            "did/pub/Secp256k1/veriKey/hex", Convert.FromHexString(valueHex));
+        var method = await PublishRawAttributeAsync(chain, owner, address,
+            "did/pub/Secp256k1/veriKey/hex", validKey);
+
+        var resolved = await method.ResolveAsync(did);
+
+        resolved.ResolutionMetadata.Error.Should().BeNull(label);
+        resolved.DidDocument!.VerificationMethod!.Where(vm => vm.PublicKeyJwk is not null)
+            .Should().ContainSingle(label)
+            .Which.PublicKeyJwk!.X.Should().Be(JwkConverter.ToPublicJwk(KeyType.Secp256k1, validKey).X);
+    }
 }

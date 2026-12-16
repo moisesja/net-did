@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using NetCid;
 using NetCrypto;
 using NetDid.Core.Model;
@@ -260,9 +261,12 @@ public static class EthrDocumentBuilder
                 }
             }
             catch (Exception ex) when (ex is ArgumentException or FormatException
-                                       or IndexOutOfRangeException)
+                                       or IndexOutOfRangeException or CryptographicException)
             {
-                // Undecodable key material for the declared algorithm: skip this entry.
+                // Undecodable key material for the declared algorithm: skip this entry. An
+                // uncompressed secp256k1 value that is not on the curve reaches here as
+                // CryptographicException from JwkConverter.ToPublicJwk; one such attribute must
+                // not make the whole DID unresolvable.
                 continue;
             }
 

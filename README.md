@@ -1095,11 +1095,11 @@ netdid/
 │   ├── NetDid.Method.Ethr/                  # did:ethr method (full CRUD, ERC-1056)
 │   └── NetDid.Extensions.DependencyInjection/  # Microsoft DI integration
 ├── tests/
-│   ├── NetDid.Core.Tests/                   # 828 unit tests
-│   ├── NetDid.Method.Key.Tests/             # 72 tests
-│   ├── NetDid.Method.Peer.Tests/            # 141 tests
-│   ├── NetDid.Method.WebVh.Tests/           # 740 tests
-│   ├── NetDid.Method.Ethr.Tests/            # 581 tests
+│   ├── NetDid.Core.Tests/                   # 837 unit tests
+│   ├── NetDid.Method.Key.Tests/             # 79 tests
+│   ├── NetDid.Method.Peer.Tests/            # 149 tests
+│   ├── NetDid.Method.WebVh.Tests/           # 758 tests
+│   ├── NetDid.Method.Ethr.Tests/            # 584 tests
 │   ├── NetDid.Method.Ethr.IntegrationTests/ # 18 tests (7 real-EVM, opt-in via NETDID_ETHR_INTEGRATION)
 │   ├── NetDid.Tests.W3CConformance/         # 233 W3C conformance tests
 │   └── NetDid.Extensions.DependencyInjection.Tests/  # 28 tests

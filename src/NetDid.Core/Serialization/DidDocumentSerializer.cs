@@ -1074,8 +1074,20 @@ public static class DidDocumentSerializer
     /// <summary>Helper to convert JWK JSON string to JsonWebKey.</summary>
     private static class JsonWebKeyConverter
     {
+        /// <summary>The JWK parameter names Microsoft.IdentityModel's <c>JsonWebKey</c> reads.</summary>
+        private static readonly HashSet<string> RegisteredNames = new(StringComparer.Ordinal)
+        {
+            "alg", "crv", "d", "dp", "dq", "e", "k", "key_ops", "keys", "kid", "kty", "n", "oth",
+            "p", "q", "qi", "use", "x", "x5c", "x5t", "x5t#S256", "x5u", "y",
+        };
+
+        private static readonly HashSet<string> RegisteredNamesIgnoringCase =
+            new(RegisteredNames, StringComparer.OrdinalIgnoreCase);
+
         public static JsonWebKey FromJson(string json)
         {
+            RequireCaseExactMemberNames(json);
+
             JsonWebKey jwk;
             try
             {
@@ -1099,6 +1111,32 @@ public static class DidDocumentSerializer
             if (jwk.KeyOps.Contains(null!) || jwk.X5c.Contains(null!))
                 throw new JsonException("The verification method's publicKeyJwk has a null key_ops or x5c entry.");
             return jwk;
+        }
+
+        /// <summary>
+        /// IdentityModel matches JWK member names case-insensitively, and the last one wins. RFC 7517
+        /// compares names exactly and requires unrecognized members to be ignored, so a conforming
+        /// consumer reads <c>"x"</c> and ignores <c>"X"</c>. Accepting either would let one JWK name
+        /// a different key for NetDid than for other consumers. Refuse two names equal ignoring case,
+        /// and a registered parameter name in the wrong case. This is local hardening; RFC 7517 does
+        /// not require it.
+        /// </summary>
+        private static void RequireCaseExactMemberNames(string json)
+        {
+            using var document = JsonDocument.Parse(json);
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+                return; // IdentityModel reports a non-object JWK below.
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var member in document.RootElement.EnumerateObject())
+            {
+                if (!seen.Add(member.Name))
+                    throw new JsonException(
+                        "The verification method's publicKeyJwk has member names that differ only in letter case.");
+                if (!RegisteredNames.Contains(member.Name) && RegisteredNamesIgnoringCase.Contains(member.Name))
+                    throw new JsonException(
+                        "The verification method's publicKeyJwk has a JWK parameter name in the wrong letter case.");
+            }
         }
     }
 

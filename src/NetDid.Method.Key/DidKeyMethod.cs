@@ -86,6 +86,12 @@ public sealed class DidKeyMethod : DidMethodBase
             if (string.IsNullOrEmpty(methodSpecificId))
                 return Task.FromResult(DidResolutionResult.InvalidDid(did));
 
+            // did:key v0.9: every key type NetDid supports has the multibase header 'z'
+            // (base58-btc), and any other header "MUST" raise invalidDid "so that each public key
+            // has exactly one did:key value". Multibase.Decode accepts every base.
+            if (methodSpecificId[0] != 'z')
+                return Task.FromResult(DidResolutionResult.InvalidDid(did));
+
             var decoded = Multibase.Decode(methodSpecificId);
             var (codec, rawKey) = Multicodec.Decode(decoded);
             var keyType = KeyTypeExtensions.FromMulticodec(codec);

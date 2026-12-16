@@ -115,10 +115,37 @@ public sealed class DataIntegrityProofValue
     /// </summary>
     public string? RawJson { get; internal init; }
 
+    /// <summary>
+    /// The proof members DataProofsDotnet models. It drops one whose value is JSON <c>null</c> before
+    /// it hashes the proof configuration (moisesja/dataproofs-dotnet#100), so a <c>null</c> could be
+    /// added to a signed proof without the key and the proof still verified, while a conforming
+    /// verifier rejects it. Data Integrity gives each a non-null type when present, so a <c>null</c>
+    /// is refused wherever NetDid reads a proof.
+    /// </summary>
+    private static readonly string[] DataProofsModeledMembers =
+    [
+        "id", "cryptosuite", "created", "expires", "verificationMethod", "proofPurpose",
+        "challenge", "domain", "nonce", "previousProof", "@context", "proofValue",
+    ];
+
+    /// <summary>The first modeled proof member whose value is JSON <c>null</c>, or <c>null</c>.</summary>
+    internal static string? FindNullModeledMember(JsonElement proof)
+    {
+        foreach (var name in DataProofsModeledMembers)
+        {
+            if (proof.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Null)
+                return name;
+        }
+
+        return null;
+    }
+
     private static DataIntegrityProofValue FromDuplicateFreeJson(JsonElement element)
     {
         if (element.ValueKind != JsonValueKind.Object)
             throw new JsonException("A Data Integrity proof must be a JSON object.");
+        if (FindNullModeledMember(element) is { } nullMember)
+            throw new JsonException($"Data Integrity proof member '{nullMember}' must not be null.");
 
         string? created = null;
         if (element.TryGetProperty("created", out var createdElement))

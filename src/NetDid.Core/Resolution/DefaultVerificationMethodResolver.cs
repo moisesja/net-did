@@ -18,7 +18,9 @@ public sealed class DefaultVerificationMethodResolver : IVerificationMethodResol
 
     /// <inheritdoc/>
     /// <remarks>
-    /// Multikey decoding propagates <see cref="FormatException"/> from NetCid. The resolver
+    /// Multikey decoding propagates <see cref="FormatException"/> from NetCid, and a Multikey that is
+    /// not base58-btc (multibase prefix <c>z</c>, Controlled Identifiers v1.0 §2.2.2) is a
+    /// <see cref="FormatException"/> too. The resolver
     /// checks key length after JWK extraction from NetCrypto. Validation of Ed25519 and
     /// X25519 keys is limited to length.
     /// </remarks>
@@ -33,6 +35,10 @@ public sealed class DefaultVerificationMethodResolver : IVerificationMethodResol
         // Try PublicKeyMultibase first (Multikey path)
         if (vm.PublicKeyMultibase is not null)
         {
+            // Controlled Identifiers v1.0 §2.2.2: every Multikey type NetDid supports is base58-btc
+            // with the header 'z'; other headers are errors. Multibase.Decode accepts every base.
+            if (!vm.PublicKeyMultibase.StartsWith('z'))
+                throw new FormatException("A Multikey public key must be base58-btc (multibase prefix 'z').");
             var decoded = Multibase.Decode(vm.PublicKeyMultibase);
             var (codec, rawKey) = Multicodec.Decode(decoded);
             var keyType = KeyTypeExtensions.FromMulticodec(codec);

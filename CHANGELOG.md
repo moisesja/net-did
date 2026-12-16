@@ -13,6 +13,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   through `Microsoft.IdentityModel.Tokens` 8.23.0. NuGet flags that version with a high-severity
   advisory ([GHSA-jhxf-6qff-p2jg](https://github.com/advisories/GHSA-jhxf-6qff-p2jg); restore warning
   NU1903). NetCrypto 2.0.0 depends on 10.0.16 directly, so NetDid's packages now resolve 10.0.16.
+- **A `publicKeyJwk` could name different keys for NetDid and for other consumers.**
+  Microsoft.IdentityModel's `JsonWebKey` reads JWK member names case-insensitively, and the last one
+  wins. RFC 7517 compares names exactly and says unrecognized members "MUST be ignored", so a conforming
+  consumer reads `"x"` and ignores `"X"`.
+  - A JWK with both `"x"` (key A) and `"X"` (key B) therefore resolved to key B in NetDid, so a
+    signature by B verified for that verification method, while case-sensitive consumers read key A.
+  - With `"crv":"X25519","Crv":"Ed25519"`, NetDid saw a signing key where others saw a key-agreement
+    key. A DID controller could show different keys to different verifiers.
+  - `DidDocumentSerializer.Deserialize` (and so did:peer:4 resolution and did:webvh state) now
+    refuses, as `JsonException`, a `publicKeyJwk` whose member names are equal ignoring case, or
+    that names a registered JWK parameter in the wrong case (for example a lone `"X"` or `"KTY"`).
+  - RFC 7517 does not require this; it is local hardening against the case-insensitive reader.
+  - A did:peer:4 document with such a JWK fails closed as `notFound`, the existing contract for an
+    undecodable did:peer:4 document.
+  - Pinned by `JwkMemberNameCaseTests` (Core and did:peer).
+- **One bad key attribute could make a did:ethr DID unresolvable.** A `did/pub/Secp256k1/.../hex`
+  attribute holding an uncompressed value that is not a point on the curve made `JwkConverter` throw
+  `CryptographicException`, which the per-attribute skip did not catch. The whole DID then resolved as
+  `internalError` instead of dropping that one verification method.
+  - Only the identity owner can write the attribute, but it outlives an ownership transfer for its
+    validity period.
+  - The entry is now skipped like any other undecodable key, and keys published next to it still
+    appear.
+  - Pinned by `BrickProbeTests.Secp256k1Attribute_OffTheCurve_IsSkippedNotBricking`.
+- **A JSON `null` could be added to a did:webvh proof without the key.** DataProofsDotnet verifies a
+  re-serialization of its proof model, which drops a `null` member (moisesja/dataproofs-dotnet#100).
+  - So `"@context": null`, `"expires": null`, `"domain": null`, `"challenge": null`,
+    `"nonce": null` or `"previousProof": null` could be inserted into a signed controller or witness
+    proof, and NetDid still resolved the log.
+  - A conforming `eddsa-jcs-2022` verifier hashes the proof as received and rejects it.
+  - Update republished the edited proof verbatim. So anyone able to alter a served `did.jsonl` could
+    make the next NetDid-authored log unresolvable by conforming resolvers.
+  - NetDid now refuses a `null` in any of the 12 members the pipeline models: `id`, `cryptosuite`,
+    `created`, `expires`, `verificationMethod`, `proofPurpose`, `challenge`, `domain`, `nonce`,
+    `previousProof`, `@context` and `proofValue`. Data Integrity gives each a non-null type.
+  - A controller proof with one is `invalidDidLog` on resolution and `FormatException` for Update and
+    Deactivate (the existing malformed-proof contract). A witness proof with one does not count.
+  - Extension members keep their `null` values, which the signature already covers.
+  - Pinned by `NullProofMemberTests`.
+- **One key had several DID strings in did:key and did:peer.** Resolution decoded any multibase base,
+  so the same key encoded in base64url (`u`), base32 (`b`, `B`) or base36 (`k`, `K`) resolved as a
+  different DID string. Code that compares DID strings (deny lists, caches, audit trails) could be
+  bypassed with such an alias.
+  - did:key v0.9 requires `invalidDid` for a header other than the one listed for the key type,
+    "so that each public key has exactly one did:key value". Every key type NetDid supports is
+    listed with `z`.
+  - The peer DID ABNF fixes `transform = "z"`.
+  - Controlled Identifiers v1.0 §2.2.2 requires `z` for every Multikey type NetDid supports.
+  - did:key, did:peer:0 and did:peer:2 keys, and the did:peer:4 long form, must now be base58-btc
+    (`z`); another base is `invalidDid`. did:peer:2 Create refuses a signer key in another base.
+  - `DefaultVerificationMethodResolver` refuses a non-`z` `publicKeyMultibase` with
+    `FormatException`, its contract for a malformed Multikey.
+  - Pinned by `MultibaseHeaderTests` (did:key and did:peer) and
+    `MultikeyInAnotherBase_ThrowsFormatException`.
 
 ### Changed
 

@@ -224,6 +224,29 @@ public class DefaultVerificationMethodResolverTests
         resolvedBytes.Should().Equal(key!.PublicKey);
     }
 
+    /// <summary>
+    /// Controlled Identifiers v1.0 §2.2.2: every Multikey type NetDid supports is base58-btc with
+    /// the header 'z', and other headers are errors. The resolver used to decode any multibase base,
+    /// so one key had several accepted publicKeyMultibase strings. Another base is now a malformed
+    /// Multikey, reported as <see cref="FormatException"/> (the #152 contract).
+    /// </summary>
+    [Theory]
+    [InlineData(MultibaseEncoding.Base64Url)]
+    [InlineData(MultibaseEncoding.Base32Lower)]
+    [InlineData(MultibaseEncoding.Base36Upper)]
+    public async Task MultikeyInAnotherBase_ThrowsFormatException(MultibaseEncoding encoding)
+    {
+        using var key = new DefaultKeyGenerator().Generate(KeyType.Ed25519);
+        var prefixed = Multicodec.Prefix(KeyType.Ed25519.GetMulticodec(), key.PublicKey);
+
+        var canonical = await CreateMultikeyResolver(Multibase.Encode(prefixed, MultibaseEncoding.Base58Btc))
+            .ResolveKeyAsync(DidUrl);
+        var alias = () => CreateMultikeyResolver(Multibase.Encode(prefixed, encoding)).ResolveKeyAsync(DidUrl);
+
+        Assert.IsType<(KeyType, byte[])>(canonical).Item2.Should().Equal(key.PublicKey);
+        await Assert.ThrowsAnyAsync<FormatException>(alias);
+    }
+
     [Fact]
     public async Task Issue152_NonVerificationMethodContent_ReturnsNull()
     {

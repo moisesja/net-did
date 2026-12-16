@@ -627,6 +627,8 @@ public static class LogEntrySerializer
     {
         if (element.ValueKind != JsonValueKind.Object)
             throw new FormatException("Every did:webvh log-entry proof must be a JSON object.");
+        if (DataIntegrityProofValue.FindNullModeledMember(element) is { } nullMember)
+            throw new FormatException($"did:webvh log-entry proof member '{nullMember}' must not be null.");
 
         ValidateOptionalProofId(element);
 

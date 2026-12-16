@@ -64,7 +64,7 @@ public class Numalgo2UncompressedKeyTests
 
     /// <summary>
     /// Only base58btc input is rewritten. An uncompressed key in another multibase encoding is
-    /// refused exactly as before, so compression never gives one key a DID in a second encoding.
+    /// refused, so compression never gives one key a DID in a second encoding.
     /// </summary>
     [Fact]
     public async Task UncompressedKeyInAnotherMultibaseEncoding_IsNotRewritten()
