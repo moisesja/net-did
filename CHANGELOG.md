@@ -72,7 +72,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `did/svc/` attributes already had this rule (issue #145). `RemoveAttributes` stays unrestricted,
     so such an attribute published by another tool can still be revoked.
   - `UpdateAsync` also refuses, before any RPC, additions (attributes, services or delegates) in the
-    same Update that sets `NewOwnerAddress` to the zero address: that deactivates the DID, which then
+    same Update that sets `NewOwnerAddress` to the zero address, in any spelling the transaction
+    builder accepts (with or without `0x`): that deactivates the DID, which then
     resolves with no keys or services, so the additions would never appear. It also refuses a
     `Validity` under one second, which the registry, counting whole seconds, recorded as already
     expired. Both cases used to be mined and paid for.

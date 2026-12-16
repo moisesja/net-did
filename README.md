@@ -1099,7 +1099,7 @@ netdid/
 │   ├── NetDid.Method.Key.Tests/             # 79 tests
 │   ├── NetDid.Method.Peer.Tests/            # 163 tests
 │   ├── NetDid.Method.WebVh.Tests/           # 766 tests
-│   ├── NetDid.Method.Ethr.Tests/            # 616 tests
+│   ├── NetDid.Method.Ethr.Tests/            # 624 tests
 │   ├── NetDid.Method.Ethr.IntegrationTests/ # 18 tests (7 real-EVM, opt-in via NETDID_ETHR_INTEGRATION)
 │   ├── NetDid.Tests.W3CConformance/         # 233 W3C conformance tests
 │   └── NetDid.Extensions.DependencyInjection.Tests/  # 28 tests

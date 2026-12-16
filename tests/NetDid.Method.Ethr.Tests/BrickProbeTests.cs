@@ -6,6 +6,7 @@ using NetDid.Method.Ethr.Emulator;
 using NetDid.Method.Ethr.Erc1056;
 using NetDid.Method.Ethr.Rpc;
 using NetDid.Method.Ethr.Transactions;
+using NSubstitute;
 using Xunit;
 
 namespace NetDid.Method.Ethr.Tests;
@@ -400,28 +401,38 @@ public class BrickProbeTests
         chain.CurrentBlockNumber.Should().Be(blockBefore + 1, "the revocation is sent");
     }
 
-    private const string ZeroOwner = "0x0000000000000000000000000000000000000000";
-
     /// <summary>
     /// The zero owner deactivates the DID, which then resolves with no keys or services, so additions
     /// in the same Update were mined and never appeared (round-8 review). They are refused before any
-    /// RPC; the zero owner on its own still deactivates.
+    /// RPC, in every spelling the transaction builder accepts: the first check compared the text with
+    /// "0x000…000", so an unprefixed owner still mined two blocks (PR #167 review 2).
     /// </summary>
+    public static TheoryData<string, string> ZeroOwnerSpellingsAndAdditions()
+    {
+        var data = new TheoryData<string, string>();
+        foreach (var spelling in new[] { "0x" + new string('0', 40), "0X" + new string('0', 40), new string('0', 40) })
+            foreach (var addition in new[] { "attribute", "service", "delegate" })
+                data.Add(spelling, addition);
+        return data;
+    }
+
     [Theory]
-    [InlineData("attribute")]
-    [InlineData("service")]
-    [InlineData("delegate")]
-    public async Task Update_AdditionsWithTheZeroOwner_ThrowBeforeAnyRpc(string addition)
+    [MemberData(nameof(ZeroOwnerSpellingsAndAdditions))]
+    public async Task Update_AdditionsWithTheZeroOwner_ThrowBeforeAnyRpc(string zeroOwner, string addition)
     {
         var chain = new EmulatedEthereumChain(Registry);
+        var factory = Substitute.For<IEthereumRpcClientFactory>();
+        factory.GetOrCreate(Arg.Any<EthereumNetworkConfig>()).Returns(chain);
+        var method = new DidEthrMethod(factory,
+            [KnownNetworks.Sepolia with { RpcUrl = "http://emulated.local" }], new DefaultKeyGenerator());
         var (signer, address) = NewActor();
         var (_, delegateAddress) = NewActor();
         using var key = new DefaultKeyGenerator().Generate(KeyType.Ed25519);
 
-        var act = () => MethodFor(chain).UpdateAsync($"did:ethr:sepolia:{address}", new DidEthrUpdateOptions
+        var act = () => method.UpdateAsync($"did:ethr:sepolia:{address}", new DidEthrUpdateOptions
         {
             ControllerKey = signer,
-            NewOwnerAddress = ZeroOwner,
+            NewOwnerAddress = zeroOwner,
             AddAttributes = addition == "attribute"
                 ? [new DidEthrAttribute { Name = "did/pub/Ed25519/veriKey/hex", Value = key.PublicKey }] : null,
             AddServices = addition == "service"
@@ -431,20 +442,45 @@ public class BrickProbeTests
         });
 
         await act.Should().ThrowAsync<ArgumentException>().WithMessage("*zero address*");
+        factory.DidNotReceiveWithAnyArgs().GetOrCreate(default!);
         chain.CurrentBlockNumber.Should().Be(0, "nothing may be broadcast");
     }
 
-    [Fact]
-    public async Task Update_ZeroOwnerAlone_StillDeactivates()
+    [Theory]
+    [InlineData("0x0000000000000000000000000000000000000000")]
+    [InlineData("0000000000000000000000000000000000000000")]
+    public async Task Update_ZeroOwnerAlone_StillDeactivates(string zeroOwner)
     {
         var chain = new EmulatedEthereumChain(Registry);
         var (signer, address) = NewActor();
         var did = $"did:ethr:sepolia:{address}";
         var method = MethodFor(chain);
 
-        await method.UpdateAsync(did, new DidEthrUpdateOptions { ControllerKey = signer, NewOwnerAddress = ZeroOwner });
+        await method.UpdateAsync(did, new DidEthrUpdateOptions { ControllerKey = signer, NewOwnerAddress = zeroOwner });
 
         (await method.ResolveAsync(did)).DocumentMetadata!.Deactivated.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Update_UnprefixedNonZeroOwnerWithAService_Lands()
+    {
+        var chain = new EmulatedEthereumChain(Registry);
+        var (signer, address) = NewActor();
+        var (_, newOwner) = NewActor();
+        var did = $"did:ethr:sepolia:{address}";
+        var method = MethodFor(chain);
+
+        await method.UpdateAsync(did, new DidEthrUpdateOptions
+        {
+            ControllerKey = signer,
+            NewOwnerAddress = newOwner[2..],
+            AddServices = [new DidEthrServiceAttribute { ServiceType = "Hub", ServiceEndpoint = "https://hub.example" }],
+        });
+
+        chain.CurrentBlockNumber.Should().Be(2);
+        var resolved = await method.ResolveAsync(did);
+        resolved.DocumentMetadata!.Deactivated.Should().NotBe(true);
+        resolved.DidDocument!.Service.Should().ContainSingle().Which.Type.Should().Be("Hub");
     }
 
     /// <summary>

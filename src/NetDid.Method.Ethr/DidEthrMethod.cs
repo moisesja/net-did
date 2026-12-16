@@ -1051,8 +1051,12 @@ public sealed class DidEthrMethod : DidMethodBase
 
         // Setting the zero owner deactivates the DID, and a deactivated DID resolves with no keys or
         // services: additions in the same Update would be paid for and never appear (PR #167 review).
-        if (string.Equals(newOwner, ZeroAddress, StringComparison.OrdinalIgnoreCase)
-            && addServices.Count + addDelegates.Count + addAttributes.Count > 0)
+        // Read the owner as the transaction will, as twenty bytes, so every spelling the builder
+        // accepts ("0x…", "0X…", unprefixed) is caught. It is parsed only when there are additions,
+        // so an invalid owner on its own still fails in ChangeOwner below with the same message.
+        if (newOwner is not null
+            && addServices.Count + addDelegates.Count + addAttributes.Count > 0
+            && Erc1056TransactionBuilder.ParseAddress(newOwner, "newOwner").All(b => b == 0))
             throw new ArgumentException(
                 $"{nameof(DidEthrUpdateOptions.NewOwnerAddress)} is the zero address, which deactivates the " +
                 "DID, so additions in the same update would never appear. Use DeactivateAsync, or send the " +
