@@ -1049,6 +1049,16 @@ public sealed class DidEthrMethod : DidMethodBase
             throw new ArgumentException(
                 "The update must contain at least one operation.", nameof(options));
 
+        // Setting the zero owner deactivates the DID, and a deactivated DID resolves with no keys or
+        // services: additions in the same Update would be paid for and never appear (PR #167 review).
+        if (string.Equals(newOwner, ZeroAddress, StringComparison.OrdinalIgnoreCase)
+            && addServices.Count + addDelegates.Count + addAttributes.Count > 0)
+            throw new ArgumentException(
+                $"{nameof(DidEthrUpdateOptions.NewOwnerAddress)} is the zero address, which deactivates the " +
+                "DID, so additions in the same update would never appear. Use DeactivateAsync, or send the " +
+                "additions separately.",
+                nameof(options));
+
         var identifier = ParseWriteIdentifier(did);
         var identity = identifier.IdentityAddress;
 
@@ -1104,7 +1114,8 @@ public sealed class DidEthrMethod : DidMethodBase
                     "(W3C DID Core §5.4).",
                     "options");
             // Likewise a did/pub/ attribute must be one the document builder publishes as a key: the
-            // same function decides both, so a successful Update never pays for a key the resolved
+            // same function decides both, so a successful Update never pays for a key that its name or
+            // value keeps out of the resolved
             // document then omits (PR #167 review). Revocation stays unrestricted.
             if (attribute.Name?.StartsWith("did/pub/", StringComparison.Ordinal) == true
                 && attribute.Value is not null
@@ -1709,9 +1720,12 @@ public sealed class DidEthrMethod : DidMethodBase
 
     private static ulong ValiditySeconds(TimeSpan validity)
     {
-        if (validity <= TimeSpan.Zero)
+        // The registry counts whole seconds, so anything under one second is sent as 0 and the
+        // entry is expired on arrival (PR #167 review).
+        if (validity < TimeSpan.FromSeconds(1))
             throw new ArgumentException(
-                "Validity must be positive — the registry would record an already-expired entry.",
+                "Validity must be positive and at least one second — the registry counts whole seconds, " +
+                "so a shorter validity would record an already-expired entry.",
                 nameof(validity));
         return (ulong)validity.TotalSeconds;
     }

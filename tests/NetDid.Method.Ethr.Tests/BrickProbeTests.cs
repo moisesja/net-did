@@ -399,4 +399,103 @@ public class BrickProbeTests
 
         chain.CurrentBlockNumber.Should().Be(blockBefore + 1, "the revocation is sent");
     }
+
+    private const string ZeroOwner = "0x0000000000000000000000000000000000000000";
+
+    /// <summary>
+    /// The zero owner deactivates the DID, which then resolves with no keys or services, so additions
+    /// in the same Update were mined and never appeared (round-8 review). They are refused before any
+    /// RPC; the zero owner on its own still deactivates.
+    /// </summary>
+    [Theory]
+    [InlineData("attribute")]
+    [InlineData("service")]
+    [InlineData("delegate")]
+    public async Task Update_AdditionsWithTheZeroOwner_ThrowBeforeAnyRpc(string addition)
+    {
+        var chain = new EmulatedEthereumChain(Registry);
+        var (signer, address) = NewActor();
+        var (_, delegateAddress) = NewActor();
+        using var key = new DefaultKeyGenerator().Generate(KeyType.Ed25519);
+
+        var act = () => MethodFor(chain).UpdateAsync($"did:ethr:sepolia:{address}", new DidEthrUpdateOptions
+        {
+            ControllerKey = signer,
+            NewOwnerAddress = ZeroOwner,
+            AddAttributes = addition == "attribute"
+                ? [new DidEthrAttribute { Name = "did/pub/Ed25519/veriKey/hex", Value = key.PublicKey }] : null,
+            AddServices = addition == "service"
+                ? [new DidEthrServiceAttribute { ServiceType = "Hub", ServiceEndpoint = "https://hub.example" }] : null,
+            AddDelegates = addition == "delegate"
+                ? [new DidEthrDelegate { DelegateType = "sigAuth", DelegateAddress = delegateAddress, Validity = TimeSpan.FromDays(1) }] : null,
+        });
+
+        await act.Should().ThrowAsync<ArgumentException>().WithMessage("*zero address*");
+        chain.CurrentBlockNumber.Should().Be(0, "nothing may be broadcast");
+    }
+
+    [Fact]
+    public async Task Update_ZeroOwnerAlone_StillDeactivates()
+    {
+        var chain = new EmulatedEthereumChain(Registry);
+        var (signer, address) = NewActor();
+        var did = $"did:ethr:sepolia:{address}";
+        var method = MethodFor(chain);
+
+        await method.UpdateAsync(did, new DidEthrUpdateOptions { ControllerKey = signer, NewOwnerAddress = ZeroOwner });
+
+        (await method.ResolveAsync(did)).DocumentMetadata!.Deactivated.Should().BeTrue();
+    }
+
+    /// <summary>
+    /// The registry counts whole seconds, so a validity under one second was sent as 0 and the entry
+    /// was expired on arrival: mined and never shown (round-8 review). It is refused before any RPC.
+    /// </summary>
+    [Theory]
+    [InlineData(999)]
+    [InlineData(500)]
+    [InlineData(1)]
+    public async Task Update_SubSecondValidity_ThrowsBeforeAnyRpc(int validityMs)
+    {
+        var chain = new EmulatedEthereumChain(Registry);
+        var (signer, address) = NewActor();
+        using var key = new DefaultKeyGenerator().Generate(KeyType.Ed25519);
+
+        var act = () => MethodFor(chain).UpdateAsync($"did:ethr:sepolia:{address}", new DidEthrUpdateOptions
+        {
+            ControllerKey = signer,
+            AddAttributes =
+            [
+                new DidEthrAttribute
+                {
+                    Name = "did/pub/Ed25519/veriKey/hex", Value = key.PublicKey, Validity = TimeSpan.FromMilliseconds(validityMs),
+                },
+            ],
+        });
+
+        await act.Should().ThrowAsync<ArgumentException>().WithMessage("*at least one second*");
+        chain.CurrentBlockNumber.Should().Be(0);
+    }
+
+    /// <summary>
+    /// Pins a resolution output change from the TryBuildKeyMethod refactor: a key attribute the builder
+    /// drops no longer adds its suite's @context, which follows the PRD rule that @context is computed
+    /// from the verification methods present (round-8 review).
+    /// </summary>
+    [Theory]
+    [InlineData("did/pub/Ed25519/veriKey/hex", "https://w3id.org/security/suites/ed25519-2020/v1", 31)]
+    [InlineData("did/pub/X25519/enc/hex", "https://w3id.org/security/suites/x25519-2020/v1", 31)]
+    [InlineData("did/pub/Multikey/veriKey/hex", "https://w3id.org/security/multikey/v1", 1)]
+    [InlineData("did/pub/Secp256k1/veriKey/hex", "https://w3id.org/security/v2", 1)]
+    public async Task DroppedKeyAttribute_AddsNoSuiteContext(string name, string context, int length)
+    {
+        var chain = new EmulatedEthereumChain(Registry);
+        var (owner, address) = NewRawActor();
+        var method = await PublishRawAttributeAsync(chain, owner, address, name, new byte[length]);
+
+        var resolved = await method.ResolveAsync($"did:ethr:sepolia:{address}");
+
+        resolved.DidDocument!.VerificationMethod!.Should().ContainSingle("only #controller");
+        resolved.DidDocument.Context!.OfType<string>().Should().NotContain(context);
+    }
 }

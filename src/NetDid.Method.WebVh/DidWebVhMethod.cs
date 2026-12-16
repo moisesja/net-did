@@ -144,6 +144,9 @@ public sealed class DidWebVhMethod : DidMethodBase
         {
             proof = await _suite.CreateProofAsync(
                 document.RootElement, proofOptions, new SnapshotSigner(signer, signerMultibase, keyMaterial.KeyBytes, ct), ct);
+            // A token cancelled while a signer that ignores it was signing: the write returns no log
+            // (PR #167 review). Nothing after this point awaits or runs caller code.
+            ct.ThrowIfCancellationRequested();
         }
         catch (ProofGenerationException ex)
         {

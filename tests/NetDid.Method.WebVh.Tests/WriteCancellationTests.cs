@@ -161,6 +161,87 @@ public class WriteCancellationTests
         signer.Calls.Should().Be(1);
     }
 
+    /// <summary>Ignores its token; the caller's token is cancelled while it signs.</summary>
+    private sealed class CancelWhileSigningSigner(ISigner inner) : ISigner
+    {
+        public CancellationTokenSource? CancelOnSign { get; set; }
+        public KeyType KeyType => inner.KeyType;
+        public ReadOnlyMemory<byte> PublicKey => inner.PublicKey;
+        public string MultibasePublicKey => inner.MultibasePublicKey;
+
+        public Task<byte[]> SignAsync(ReadOnlyMemory<byte> data, CancellationToken ct = default)
+        {
+            CancelOnSign?.Cancel();
+            return inner.SignAsync(data, CancellationToken.None);
+        }
+    }
+
+    /// <summary>
+    /// A token cancelled while a token-ignoring signer is signing used to let the write return a log
+    /// anyway (round-8 review). The write checks the token once more after signing.
+    /// </summary>
+    [Theory]
+    [InlineData("create")]
+    [InlineData("update")]
+    [InlineData("deactivate")]
+    public async Task TokenCancelledWhileSigning_NoLogIsReturned(string operation)
+    {
+        using var cts = new CancellationTokenSource();
+        var signer = new CancelWhileSigningSigner(
+            new KeyPairSigner(new DefaultKeyGenerator().Generate(KeyType.Ed25519), new DefaultCryptoProvider()));
+        var method = NewMethod();
+        Func<Task> act;
+        if (operation == "create")
+        {
+            signer.CancelOnSign = cts;
+            act = () => method.CreateAsync(new DidWebVhCreateOptions { Domain = "example.com", UpdateKey = signer }, cts.Token);
+        }
+        else
+        {
+            var created = await method.CreateAsync(new DidWebVhCreateOptions { Domain = "example.com", UpdateKey = signer });
+            var log = Encoding.UTF8.GetBytes((string)created.Artifacts![DidWebVhArtifacts.DidJsonl]);
+            signer.CancelOnSign = cts;
+            act = operation == "update"
+                ? () => method.UpdateAsync(created.Did.Value,
+                    new DidWebVhUpdateOptions { CurrentLogContent = log, SigningKey = signer, NewDocument = created.DidDocument }, cts.Token)
+                : () => method.DeactivateAsync(created.Did.Value,
+                    new DidWebVhDeactivateOptions { CurrentLogContent = log, SigningKey = signer }, cts.Token);
+        }
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        cts.IsCancellationRequested.Should().BeTrue("the signer ran and cancelled the token");
+    }
+
+    private sealed class RecordingSigner(ISigner inner) : ISigner
+    {
+        public List<CancellationToken> Tokens { get; } = [];
+        public KeyType KeyType => inner.KeyType;
+        public ReadOnlyMemory<byte> PublicKey => inner.PublicKey;
+        public string MultibasePublicKey => inner.MultibasePublicKey;
+
+        public Task<byte[]> SignAsync(ReadOnlyMemory<byte> data, CancellationToken ct = default)
+        {
+            Tokens.Add(ct);
+            return inner.SignAsync(data, CancellationToken.None);
+        }
+    }
+
+    /// <summary>
+    /// Pins the wiring the adapter tests above cannot see: the write passes its own token to the
+    /// signing adapter and on to the signer (round-8 review).
+    /// </summary>
+    [Fact]
+    public async Task Create_SignerReceivesTheWritesOwnToken()
+    {
+        using var cts = new CancellationTokenSource();
+        var signer = new RecordingSigner(
+            new KeyPairSigner(new DefaultKeyGenerator().Generate(KeyType.Ed25519), new DefaultCryptoProvider()));
+
+        await NewMethod().CreateAsync(new DidWebVhCreateOptions { Domain = "example.com", UpdateKey = signer }, cts.Token);
+
+        signer.Tokens.Should().ContainSingle().Which.Should().Be(cts.Token);
+    }
+
     [Fact]
     public async Task Create_WithLiveToken_TokenIgnoringSignerStillSigns()
     {

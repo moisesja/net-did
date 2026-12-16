@@ -67,9 +67,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `UpdateAsync` with `AddAttributes` now refuses, with `ArgumentException` before any RPC, a
     `did/pub/` attribute the resolver would not publish as a key: a name outside the grammar above,
     or a value that is not a usable key of the named algorithm. One function decides both, so a
-    successful Update never pays gas for a key the resolved document then omits (PR #167 review).
+    successful Update never pays gas for a key that its name or value keeps out of the resolved
+    document (PR #167 review).
     `did/svc/` attributes already had this rule (issue #145). `RemoveAttributes` stays unrestricted,
     so such an attribute published by another tool can still be revoked.
+  - `UpdateAsync` also refuses, before any RPC, additions (attributes, services or delegates) in the
+    same Update that sets `NewOwnerAddress` to the zero address: that deactivates the DID, which then
+    resolves with no keys or services, so the additions would never appear. It also refuses a
+    `Validity` under one second, which the registry, counting whole seconds, recorded as already
+    expired. Both cases used to be mined and paid for.
+  - Additions to a DID that is already deactivated are still sent: ERC-1056 lets the identity's own
+    key write to it, and they appear again only if the DID is reactivated by a later owner change.
+    The resolved document of a deactivated DID shows none of them.
+  - A key attribute the builder drops no longer adds its suite's `@context` entry (for example
+    `ed25519-2020/v1` for a 31-byte Ed25519 value): `@context` now follows the verification methods
+    actually published.
   - Pinned by `BrickProbeTests.Secp256k1Attribute_OffTheCurve_IsSkippedNotBricking`,
     `OkpOrMultikeyAttribute_NotAValidKey_IsDroppedWithoutEncoding`,
     `MultikeyAttribute_UnknownCodec_IsDropped_KnownCodecIsKept`, the `PubAttribute_Name…` tests,
@@ -208,8 +220,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   remote `ISigner` that ignores the token now gets the same behaviour. Update and Deactivate already
   stopped for a token cancelled before log validation, and now also stop for one cancelled after it.
   The token is checked again at the moment the signer is called, so one cancelled during proof
-  preparation (after the earlier check) never reaches a signer that ignores it, and no log is returned
-  (PR #167 review). Pinned by `WriteCancellationTests`.
+  preparation (after the earlier check) never reaches a signer that ignores it, and once more after
+  the signer returns, so a token cancelled while such a signer runs also returns no log. The write
+  still waits for that signer to finish; it does not abandon it (PR #167 review). Pinned by `WriteCancellationTests`.
 
 ### Fixed
 

@@ -1679,7 +1679,11 @@ public sealed record DidEthrCreateOptions : DidCreateOptions
        `^did\/(pub|svc)\/(\w+)(\/(\w+))?(\/(\w+))?$` (ASCII `\w`) to become a key; any other `did/pub/`
        name is counted but builds nothing, as in the reference. `UpdateAsync` with `AddAttributes`
        applies the same function before any RPC and refuses a `did/pub/` attribute it would not
-       publish, so a write never pays for a key the document omits; `RemoveAttributes` is unrestricted.
+       publish, so a write never pays for a key its name or value keeps out of the document;
+       `RemoveAttributes` is unrestricted. Update also refuses additions in the same Update that sets
+       the zero owner (which deactivates the DID) and a validity under one second (recorded as already
+       expired). Additions to an already deactivated DID are sent, as ERC-1056 allows, and appear only
+       if the DID is reactivated.
      - `did/svc/<serviceType>` → service endpoint. As in ethr-did-resolver, only names matching
        `^did/svc/(\w+)(/\w+)?(/\w+)?$` become services, typed by the first segment, while every
        `did/svc/` event still counts toward the `#service-N` index. The value is decoded as strict
@@ -2793,7 +2797,8 @@ recovers the signature's address and compares it with the sender, and did:webvh 
 the key the entry names (`CryptoVerificationException` if it does not verify). did:webvh reads the
 signer's `MultibasePublicKey` once per write and refuses one that is not an Ed25519 Multikey before the
 signer runs. A cancelled token stops a
-did:webvh write before the signer runs, whether or not the signer checks the token. The tests in
+did:webvh write before the signer runs, whether or not the signer checks the token, and a token
+cancelled while the signer runs makes the write return no log once the signer finishes. The tests in
 `KeyStoreSignerTests` (did:webvh and did:ethr), `SignerProofCheckTests` and `WriteCancellationTests` pin
 this seam.
 
