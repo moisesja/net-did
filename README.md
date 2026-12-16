@@ -1097,8 +1097,8 @@ netdid/
 ├── tests/
 │   ├── NetDid.Core.Tests/                   # 828 unit tests
 │   ├── NetDid.Method.Key.Tests/             # 72 tests
-│   ├── NetDid.Method.Peer.Tests/            # 139 tests
-│   ├── NetDid.Method.WebVh.Tests/           # 724 tests
+│   ├── NetDid.Method.Peer.Tests/            # 141 tests
+│   ├── NetDid.Method.WebVh.Tests/           # 740 tests
 │   ├── NetDid.Method.Ethr.Tests/            # 581 tests
 │   ├── NetDid.Method.Ethr.IntegrationTests/ # 18 tests (7 real-EVM, opt-in via NETDID_ETHR_INTEGRATION)
 │   ├── NetDid.Tests.W3CConformance/         # 233 W3C conformance tests

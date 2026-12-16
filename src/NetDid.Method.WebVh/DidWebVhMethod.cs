@@ -135,11 +135,15 @@ public sealed class DidWebVhMethod : DidMethodBase
             ProofPurpose = "assertionMethod",
         };
 
+        // The write already checked this key is an Ed25519 Multikey, so decoding cannot fail.
+        var keyMaterial = PublicKeyMaterial.FromMultikey(signerMultibase);
+
         using var document = JsonDocument.Parse(entryJsonWithoutProof);
         DataIntegrityProof proof;
         try
         {
-            proof = await _suite.CreateProofAsync(document.RootElement, proofOptions, signer, ct);
+            proof = await _suite.CreateProofAsync(
+                document.RootElement, proofOptions, new SnapshotSigner(signer, signerMultibase, keyMaterial.KeyBytes), ct);
         }
         catch (ProofGenerationException ex)
         {
@@ -154,8 +158,7 @@ public sealed class DidWebVhMethod : DidMethodBase
         // will: a signer that signs with a different key than it advertises would otherwise
         // produce a "successful" write whose log no resolver accepts. did:ethr makes the same
         // check by recovering the signer's address (TransactionPipeline).
-        var check = _suite.VerifyProof(
-            document.RootElement, proof, PublicKeyMaterial.FromMultikey(signerMultibase));
+        var check = _suite.VerifyProof(document.RootElement, proof, keyMaterial);
         if (!check.Verified)
             throw new CryptoVerificationException(
                 "The signer's proof does not verify under the key it advertises " +
@@ -172,6 +175,26 @@ public sealed class DidWebVhMethod : DidMethodBase
             ProofPurpose = proof.ProofPurpose!,
             ProofValue = proof.ProofValue!,
         };
+    }
+
+    /// <summary>
+    /// The caller's signer as the cryptosuite sees it. The key it reports is the value the write
+    /// read once and checked, so the suite never calls the caller's getters again. A missing signing
+    /// task or signature is reported as a signer fault instead of being dereferenced by the suite.
+    /// </summary>
+    private sealed class SnapshotSigner(ISigner inner, string multibase, ReadOnlyMemory<byte> publicKey) : ISigner
+    {
+        public KeyType KeyType => KeyType.Ed25519;
+        public ReadOnlyMemory<byte> PublicKey => publicKey;
+        public string MultibasePublicKey => multibase;
+
+        public async Task<byte[]> SignAsync(ReadOnlyMemory<byte> data, CancellationToken ct = default)
+        {
+            var pending = inner.SignAsync(data, ct)
+                ?? throw new CryptoVerificationException("The signer returned no signing task. Nothing was produced.");
+            return await pending
+                ?? throw new CryptoVerificationException("The signer returned no signature. Nothing was produced.");
+        }
     }
 
     public override string MethodName => "webvh";

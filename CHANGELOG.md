@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Dependency upgrades: NetCrypto 2.0.0, DataProofsDotnet.Core 2.1.0, NetCid 1.7.0.** These raise
+- **Dependency upgrades: NetCrypto 2.0.0, DataProofsDotnet.Core 2.1.0, NetCid 1.7.0** (issue #165). These raise
   the minimum versions NetDid's packages declare. NetDid's own public API is unchanged, but it
   exposes NetCrypto types (`ISigner`, `IRecoverableDigestSigner`, `KeyType`, `KeyPair`), and
   NetCrypto 2.0.0 is a major release that removes public types. **This is breaking for some
@@ -85,7 +85,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     still verifies (`DataProofsUpgradeCompatibilityTests`), and the DIF did:webvh test vectors replay
     with the same results as on 4.1.0. **Update every DataProofsDotnet package together:** if you
     reference `DataProofsDotnet.Legacy`, `.Jose`, `.Rdfc`, `.Cose` or
-    `.Extensions.DependencyInjection` directly, move it to 2.1.0 as well.
+    `.Extensions.DependencyInjection` directly, move it to 2.1.0 as well. Adopting the first
+    DataProofsDotnet release built against NetCrypto 2.0 is tracked in issue #166.
   - **`NetCid` 1.6.0 → 1.7.0**
     ([release notes](https://github.com/OpaqAI/net-cid/blob/v1.7.0/CHANGELOG.md)). It adds API and
     fixes trimming and native AOT. `JcsCanonicalizer` now canonicalizes a `JsonValue` that wraps a
@@ -117,9 +118,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Create, and Deactivate under pre-rotation, refuse an advertised key that is not an Ed25519 Multikey
     with `ArgumentException` before the signer runs, applying the rule the resolver applies to
     `updateKeys`.
+  - The cryptosuite signs through an adapter that reports that one key value, so it never calls the
+    signer's getters again.
   - Each proof is verified under the entry's key before the log is returned. A proof that does not
-    verify, or a signature the cryptosuite cannot use (for example not 64 bytes, which used to escape as
-    DataProofsDotnet's `ProofGenerationException`), throws `CryptoVerificationException`.
+    verify, or a signature the cryptosuite cannot use, throws `CryptoVerificationException`. This
+    covers a signature that is not 64 bytes, which used to escape as DataProofsDotnet's
+    `ProofGenerationException`, and a signer that returns no signature or no task, which used to
+    escape as `NullReferenceException`.
   did:ethr already makes the matching check by recovering the signature. Pinned by
   `SignerProofCheckTests`.
 - **did:peer:2 Create accepts a valid uncompressed EC key.** A signer that advertises an

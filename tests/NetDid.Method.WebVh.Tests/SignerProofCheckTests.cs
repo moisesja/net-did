@@ -233,4 +233,45 @@ public class SignerProofCheckTests
         await act.Should().ThrowAsync<ArgumentException>().WithMessage("*not a valid Ed25519 Multikey*");
         next.Calls.Should().Be(0);
     }
+
+    /// <summary>A remote signer that deserialized an empty response: no signature, or no task at all.</summary>
+    private sealed class MissingOutputSigner(ISigner inner, bool nullTask) : ISigner
+    {
+        public KeyType KeyType => inner.KeyType;
+        public ReadOnlyMemory<byte> PublicKey => inner.PublicKey;
+        public string MultibasePublicKey => inner.MultibasePublicKey;
+        public Task<byte[]> SignAsync(ReadOnlyMemory<byte> data, CancellationToken ct = default)
+            => nullTask ? null! : Task.FromResult<byte[]>(null!);
+    }
+
+    [Theory]
+    [InlineData("create", false)]
+    [InlineData("create", true)]
+    [InlineData("update", false)]
+    [InlineData("update", true)]
+    [InlineData("deactivate", false)]
+    [InlineData("deactivate", true)]
+    public async Task SignerReturnsNoSignature_ThrowsCryptoVerificationException(string operation, bool nullTask)
+    {
+        var authorized = NewSigner();
+        var method = NewMethod();
+        var missing = new MissingOutputSigner(authorized, nullTask);
+        Func<Task> act;
+        if (operation == "create")
+        {
+            act = () => method.CreateAsync(new DidWebVhCreateOptions { Domain = "example.com", UpdateKey = missing });
+        }
+        else
+        {
+            var created = await method.CreateAsync(new DidWebVhCreateOptions { Domain = "example.com", UpdateKey = authorized });
+            var log = Encoding.UTF8.GetBytes((string)created.Artifacts![DidWebVhArtifacts.DidJsonl]);
+            act = operation == "update"
+                ? () => method.UpdateAsync(created.Did.Value,
+                    new DidWebVhUpdateOptions { CurrentLogContent = log, SigningKey = missing, NewDocument = created.DidDocument })
+                : () => method.DeactivateAsync(created.Did.Value,
+                    new DidWebVhDeactivateOptions { CurrentLogContent = log, SigningKey = missing });
+        }
+
+        await act.Should().ThrowExactlyAsync<CryptoVerificationException>();
+    }
 }
