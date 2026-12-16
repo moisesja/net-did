@@ -36,8 +36,7 @@ public sealed class DefaultVerificationMethodResolver : IVerificationMethodResol
             var decoded = Multibase.Decode(vm.PublicKeyMultibase);
             var (codec, rawKey) = Multicodec.Decode(decoded);
             var keyType = KeyTypeExtensions.FromMulticodec(codec);
-            if (!keyType.IsValidKeyLength(rawKey.Length))
-                throw new ArgumentException($"Multikey public key has an invalid length for {keyType}.");
+            RequireValidLength(keyType, rawKey, "Multikey");
 
             if (!keyType.IsValidEcPoint(rawKey))
             {
@@ -55,15 +54,22 @@ public sealed class DefaultVerificationMethodResolver : IVerificationMethodResol
         if (vm.PublicKeyJwk is not null)
         {
             var (keyType, publicKey) = JwkConverter.ExtractPublicKey(vm.PublicKeyJwk);
-            // NetCrypto >= 2.0 already rejects wrong-length keys inside ExtractPublicKey. This check
-            // stays as the resolver's own boundary so the contract does not rest on a dependency.
-            if (!keyType.IsValidKeyLength(publicKey.Length))
-                throw new ArgumentException($"JWK public key has an invalid length for {keyType}.");
+            // NetCrypto >= 2.0 rejects wrong-length keys inside ExtractPublicKey, so this call
+            // cannot fail today. It stays so the #152 contract does not rest on the dependency;
+            // the shared guard is covered through the Multikey path.
+            RequireValidLength(keyType, publicKey, "JWK");
 
             return (keyType, publicKey);
         }
 
         // BlockchainAccountId only — no extractable key
         return null;
+    }
+
+    /// <summary>The #152 length guard for every public-key representation the resolver reads.</summary>
+    private static void RequireValidLength(KeyType keyType, byte[] publicKey, string representation)
+    {
+        if (!keyType.IsValidKeyLength(publicKey.Length))
+            throw new ArgumentException($"{representation} public key has an invalid length for {keyType}.");
     }
 }

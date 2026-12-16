@@ -12,6 +12,42 @@ namespace NetDid.Core.Tests.KeyStore;
 /// </summary>
 public class ReadmeKeyStoreExampleTests
 {
+    /// <summary>
+    /// The statements of <see cref="ReadmeExample_SignsWithAStoreBoundSigner"/> between its snippet
+    /// markers, as the README shows them. <see cref="ReadmeKeyStoreBlock_MatchesTheTestedSnippet"/>
+    /// fails when the README's block changes without this test.
+    /// </summary>
+    private const string Snippet = """
+        using NetCrypto;
+
+        using var store = new CapableInMemoryKeyStore(keyGen, crypto);
+
+        var created = await store.GenerateAsync(new KeyGenerateRequest(
+            new KeyOperationId(Guid.NewGuid().ToString("N")), "my-signing-key", KeyType.Ed25519));
+
+        ISigner signer = await store.CreateSignerAsync(
+            "my-signing-key", created.Info.InstanceId, KeyStoreAlgorithms.Ed25519);
+        byte[] sig = await signer.SignAsync("payload"u8.ToArray());
+        """;
+
+    [Fact]
+    public void ReadmeKeyStoreBlock_MatchesTheTestedSnippet()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "netdid.sln")))
+            directory = directory.Parent;
+        directory.Should().NotBeNull("the test runs from inside the repository");
+        var readme = File.ReadAllLines(Path.Combine(directory!.FullName, "README.md"));
+
+        var section = Array.FindIndex(readme, line => line == "## Key Store");
+        section.Should().BeGreaterThan(-1, "the README has a Key Store section");
+        var open = Array.FindIndex(readme, section, line => line == "```csharp");
+        var close = Array.FindIndex(readme, open + 1, line => line == "```");
+        var block = string.Join("\n", readme[(open + 1)..close]);
+
+        block.Should().Be(Snippet.ReplaceLineEndings("\n"));
+    }
+
     [Fact]
     public async Task ReadmeExample_SignsWithAStoreBoundSigner()
     {

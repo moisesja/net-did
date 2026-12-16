@@ -32,6 +32,7 @@ internal sealed class Numalgo2Handler
             if (string.IsNullOrEmpty(multibaseKey) || multibaseKey.Contains('.'))
                 throw new ArgumentException(
                     "A did:peer:2 key's MultibasePublicKey must be one multibase value, without '.'.");
+            multibaseKey = CompressUncompressedEcKey(multibaseKey);
 
             var prefix = keyPurpose.Purpose switch
             {
@@ -192,5 +193,36 @@ internal sealed class Numalgo2Handler
         };
         keyIndex++;
         return vm;
+    }
+
+    /// <summary>
+    /// did:peer:2 embeds EC keys as compressed SEC1, as numalgo 0 and did:key do. A signer may
+    /// advertise a valid uncompressed point (a third-party key store can keep that form), which
+    /// resolution would refuse; re-encode it compressed. Every other value is returned unchanged,
+    /// so resolution accepts or refuses it exactly as before.
+    /// </summary>
+    private static string CompressUncompressedEcKey(string multibaseKey)
+    {
+        KeyType keyType;
+        byte[] rawKey;
+        try
+        {
+            var (codec, key) = Multicodec.Decode(Multibase.Decode(multibaseKey));
+            keyType = KeyTypeExtensions.FromMulticodec(codec);
+            rawKey = key;
+        }
+        catch (Exception ex) when (ex is FormatException or ArgumentException)
+        {
+            return multibaseKey;
+        }
+
+        if (keyType is not (KeyType.P256 or KeyType.P384 or KeyType.P521 or KeyType.Secp256k1)
+            || rawKey is not [0x04, ..]
+            || !keyType.IsValidEcPoint(rawKey))
+            return multibaseKey;
+
+        var compressed = keyType.NormalizeToCompressed(rawKey);
+        return Multibase.Encode(
+            Multicodec.Prefix(keyType.GetMulticodec(), compressed), MultibaseEncoding.Base58Btc);
     }
 }

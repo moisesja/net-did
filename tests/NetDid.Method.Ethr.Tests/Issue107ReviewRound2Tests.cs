@@ -103,19 +103,29 @@ public class Issue107ReviewRound2Tests
     {
         var chain = new EmulatedEthereumChain(Registry);
         var owner = NewActor();
-        // The deadline fires at the first receipt poll, after the broadcast. A 25 ms
-        // wall-clock deadline raced signing and pre-flight on a loaded machine.
+        // The deadline fires from the test while the pipeline waits between pending-receipt
+        // polls, after the broadcast. A 25 ms wall-clock deadline raced signing and pre-flight
+        // on a loaded machine.
         var clock = new DeferredClock(TimeSpan.FromMinutes(1));
-        var hostile = new LifecycleRpcClient(chain) { AlwaysPending = true, BeforeReceipt = clock.DeliverDeadline };
+        var receiptPolled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hostile = new LifecycleRpcClient(chain)
+        {
+            AlwaysPending = true,
+            BeforeReceipt = () => receiptPolled.TrySetResult(),
+        };
         var method = MethodFor(hostile);
         method.WriteDeadline = clock.Budget;
         method.WriteTimeProvider = clock;
 
-        var act = () => method.UpdateAsync(
+        var run = method.UpdateAsync(
             $"did:ethr:sepolia:{owner.Address}",
             new DidEthrUpdateOptions { ControllerKey = owner.Signer, AddServices = [Svc()] });
+        await receiptPolled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        run.IsCompleted.Should().BeFalse("the write must be waiting for a pending receipt");
+        clock.DeliverDeadline();
 
-        var thrown = (await act.Should().ThrowAsync<EthereumInteractionException>()).Which;
+        Func<Task> finish = () => run.WaitAsync(TimeSpan.FromSeconds(5));
+        var thrown = (await finish.Should().ThrowAsync<EthereumInteractionException>()).Which;
 
         thrown.Message.Should().Contain("deadline");
         Confirmed(thrown).Should().BeEmpty();
@@ -373,23 +383,29 @@ public class Issue107ReviewRound2Tests
     {
         var chain = new EmulatedEthereumChain(Registry);
         var owner = NewActor();
-        // The deadline fires when the read-back call hangs, after the receipt confirmed.
-        // A 50 ms wall-clock deadline raced the send and the receipt on a loaded machine.
+        // The deadline fires from the test while the post-write read-back hangs, after the
+        // receipt confirmed. A 50 ms wall-clock deadline raced the send and the receipt on a
+        // loaded machine.
         var clock = new DeferredClock(TimeSpan.FromMinutes(1));
+        var readBackHung = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var hostile = new LifecycleRpcClient(chain)
         {
             NeverCompleteOwnerCallOnCall = 2,
-            OnNeverCompletingCall = clock.DeliverDeadline,
+            OnNeverCompletingCall = () => readBackHung.TrySetResult(),
         };
         var method = MethodFor(hostile);
         method.WriteDeadline = clock.Budget;
         method.WriteTimeProvider = clock;
 
-        var act = () => method.UpdateAsync(
+        var run = method.UpdateAsync(
             $"did:ethr:sepolia:{owner.Address}",
             new DidEthrUpdateOptions { ControllerKey = owner.Signer, AddServices = [Svc()] });
+        await readBackHung.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        run.IsCompleted.Should().BeFalse("the write must be waiting on the hung read-back");
+        clock.DeliverDeadline();
 
-        var thrown = (await act.Should().ThrowAsync<EthereumInteractionException>()).Which;
+        Func<Task> finish = () => run.WaitAsync(TimeSpan.FromSeconds(5));
+        var thrown = (await finish.Should().ThrowAsync<EthereumInteractionException>()).Which;
 
         chain.CurrentBlockNumber.Should().Be(1);
         thrown.Message.Should().Contain("deadline");

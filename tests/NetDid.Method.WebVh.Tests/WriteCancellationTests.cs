@@ -1,0 +1,140 @@
+using System.Text;
+using AwesomeAssertions;
+using NetCrypto;
+using NetDid.Method.WebVh;
+
+namespace NetDid.Method.WebVh.Tests;
+
+/// <summary>
+/// did:webvh writes honour a cancelled token before signing, whatever the signer does with it.
+/// NetCrypto 2.0's signers started throwing <see cref="OperationCanceledException"/> for a
+/// cancelled token; before, a did:webvh Create with a cancelled token completed. The method now
+/// checks the token itself at the one place Create, Update and Deactivate sign, so a custom or
+/// remote <see cref="ISigner"/> that ignores the token gets the same behaviour.
+/// </summary>
+public class WriteCancellationTests
+{
+    private readonly AutoAdvanceTimeProvider _clock = new(
+        WebVhTimestamp.TruncateToWholeSecond(DateTimeOffset.UtcNow));
+
+    /// <summary>Signs without looking at the token, like an HSM client with its own timeout.</summary>
+    private sealed class TokenIgnoringSigner(ISigner inner) : ISigner
+    {
+        public int Calls { get; private set; }
+        public KeyType KeyType => inner.KeyType;
+        public ReadOnlyMemory<byte> PublicKey => inner.PublicKey;
+        public string MultibasePublicKey => inner.MultibasePublicKey;
+
+        public Task<byte[]> SignAsync(ReadOnlyMemory<byte> data, CancellationToken ct = default)
+        {
+            Calls++;
+            return inner.SignAsync(data, CancellationToken.None);
+        }
+    }
+
+    private static TokenIgnoringSigner NewSigner()
+        => new(new KeyPairSigner(new DefaultKeyGenerator().Generate(KeyType.Ed25519), new DefaultCryptoProvider()));
+
+    private DidWebVhMethod NewMethod() => new(new MockWebVhHttpClient()) { Clock = _clock };
+
+    [Fact]
+    public async Task Create_WithCancelledToken_ThrowsBeforeSigning()
+    {
+        var signer = NewSigner();
+
+        var act = () => NewMethod().CreateAsync(
+            new DidWebVhCreateOptions { Domain = "example.com", UpdateKey = signer },
+            new CancellationToken(canceled: true));
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        signer.Calls.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UpdateOrDeactivate_WithCancelledToken_ThrowsBeforeSigning(bool deactivate)
+    {
+        var signer = NewSigner();
+        var method = NewMethod();
+        var created = await method.CreateAsync(new DidWebVhCreateOptions { Domain = "example.com", UpdateKey = signer });
+        var log = Encoding.UTF8.GetBytes((string)created.Artifacts![DidWebVhArtifacts.DidJsonl]);
+        var callsAfterCreate = signer.Calls;
+        var cancelled = new CancellationToken(canceled: true);
+
+        Func<Task> act = deactivate
+            ? () => method.DeactivateAsync(created.Did.Value,
+                new DidWebVhDeactivateOptions { CurrentLogContent = log, SigningKey = signer }, cancelled)
+            : () => method.UpdateAsync(created.Did.Value,
+                new DidWebVhUpdateOptions { CurrentLogContent = log, SigningKey = signer, NewDocument = created.DidDocument },
+                cancelled);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        signer.Calls.Should().Be(callsAfterCreate, "no entry may be signed for a cancelled write");
+    }
+
+    /// <summary>
+    /// Cancels the token on the clock read that picks the new entry's versionTime. That read
+    /// comes after log validation and after the version-time wait's own token check, so the token
+    /// reaches signing already cancelled. The clock arms on the wait's start (its only
+    /// <see cref="GetTimestamp"/> caller in a write), not on the earlier read for validation.
+    /// </summary>
+    private sealed class CancelAtVersionTimeClock(DateTimeOffset now, CancellationTokenSource cts) : TimeProvider
+    {
+        private bool _armed;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp()
+        {
+            _armed = true;
+            return 0;
+        }
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            if (_armed)
+                cts.Cancel();
+            return now;
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UpdateOrDeactivate_CancelledAfterValidation_ThrowsBeforeSigning(bool deactivate)
+    {
+        var signer = NewSigner();
+        var created = await NewMethod().CreateAsync(new DidWebVhCreateOptions { Domain = "example.com", UpdateKey = signer });
+        var log = Encoding.UTF8.GetBytes((string)created.Artifacts![DidWebVhArtifacts.DidJsonl]);
+        var callsAfterCreate = signer.Calls;
+        using var cts = new CancellationTokenSource();
+        var method = new DidWebVhMethod(new MockWebVhHttpClient())
+        {
+            Clock = new CancelAtVersionTimeClock(_clock.GetUtcNow().AddSeconds(5), cts)
+        };
+
+        Func<Task> act = deactivate
+            ? () => method.DeactivateAsync(created.Did.Value,
+                new DidWebVhDeactivateOptions { CurrentLogContent = log, SigningKey = signer }, cts.Token)
+            : () => method.UpdateAsync(created.Did.Value,
+                new DidWebVhUpdateOptions { CurrentLogContent = log, SigningKey = signer, NewDocument = created.DidDocument },
+                cts.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        cts.IsCancellationRequested.Should().BeTrue("the clock hook must have fired for this test to mean anything");
+        signer.Calls.Should().Be(callsAfterCreate, "no entry may be signed for a cancelled write");
+    }
+
+    [Fact]
+    public async Task Create_WithLiveToken_TokenIgnoringSignerStillSigns()
+    {
+        var signer = NewSigner();
+
+        var created = await NewMethod().CreateAsync(
+            new DidWebVhCreateOptions { Domain = "example.com", UpdateKey = signer },
+            new CancellationTokenSource().Token);
+
+        created.Did.Value.Should().StartWith("did:webvh:");
+        signer.Calls.Should().Be(1);
+    }
+}

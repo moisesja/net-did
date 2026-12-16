@@ -96,13 +96,17 @@ public class KeyStoreSignerTests
         deleted.Deleted.Should().BeTrue();
         await store.GenerateAsync(new KeyGenerateRequest(NewOperationId(), Alias, KeyType.Ed25519));
 
+        // Read outside the act: a missing artifact would also be a KeyNotFoundException.
+        var log = Encoding.UTF8.GetBytes((string)created.Artifacts![DidWebVhArtifacts.DidJsonl]);
+
         var act = () => method.UpdateAsync(created.Did.Value, new DidWebVhUpdateOptions
         {
-            CurrentLogContent = Encoding.UTF8.GetBytes((string)created.Artifacts![DidWebVhArtifacts.DidJsonl]),
+            CurrentLogContent = log,
             SigningKey = staleSigner,
             NewDocument = created.DidDocument
         });
 
-        await act.Should().ThrowAsync<KeyNotFoundException>();
+        // The store names the alias whose instance is gone; a dictionary miss would not.
+        (await act.Should().ThrowAsync<KeyNotFoundException>()).Which.Message.Should().Contain(Alias);
     }
 }

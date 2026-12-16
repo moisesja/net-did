@@ -954,11 +954,13 @@ ISigner signer = await store.CreateSignerAsync(
 byte[] sig = await signer.SignAsync("payload"u8.ToArray());
 ```
 
-The signer is bound to one key instance. If the alias is deleted and re-created, the old signer
-throws `KeyNotFoundException` instead of signing with the new key. Pass it wherever a DID method
-takes an `ISigner`, such as `DidWebVhCreateOptions.UpdateKey`. For did:ethr, create a secp256k1
-key and use `KeyStoreAlgorithms.Es256K`: the returned signer is also an
-`IRecoverableDigestSigner`, so it can be `DidEthrUpdateOptions.ControllerKey`.
+NetCrypto's store returns a `KeyInstanceSigner`, which is bound to one key instance: if the alias is
+deleted and re-created, the old signer throws `KeyNotFoundException` instead of signing with the new
+key. Pass the signer wherever a DID method takes an `ISigner`, such as
+`DidWebVhCreateOptions.UpdateKey`. For did:ethr, create a secp256k1 key with
+`KeyStoreAlgorithms.Es256K` and cast the signer, which also implements `IRecoverableDigestSigner`, for
+`DidEthrUpdateOptions.ControllerKey`. Because the signer is caller-supplied, did:webvh verifies each proof
+it creates and did:ethr recovers each signature before anything is published.
 
 ## Document Builder
 
@@ -1093,14 +1095,14 @@ netdid/
 │   ├── NetDid.Method.Ethr/                  # did:ethr method (full CRUD, ERC-1056)
 │   └── NetDid.Extensions.DependencyInjection/  # Microsoft DI integration
 ├── tests/
-│   ├── NetDid.Core.Tests/                   # 377 unit tests
-│   ├── NetDid.Method.Key.Tests/             # 52 tests
-│   ├── NetDid.Method.Peer.Tests/            # 48 tests
-│   ├── NetDid.Method.WebVh.Tests/           # 420 tests
-│   ├── NetDid.Method.Ethr.Tests/            # 382 tests
+│   ├── NetDid.Core.Tests/                   # 828 unit tests
+│   ├── NetDid.Method.Key.Tests/             # 72 tests
+│   ├── NetDid.Method.Peer.Tests/            # 139 tests
+│   ├── NetDid.Method.WebVh.Tests/           # 724 tests
+│   ├── NetDid.Method.Ethr.Tests/            # 581 tests
 │   ├── NetDid.Method.Ethr.IntegrationTests/ # 18 tests (7 real-EVM, opt-in via NETDID_ETHR_INTEGRATION)
 │   ├── NetDid.Tests.W3CConformance/         # 233 W3C conformance tests
-│   └── NetDid.Extensions.DependencyInjection.Tests/  # 18 tests
+│   └── NetDid.Extensions.DependencyInjection.Tests/  # 28 tests
 ├── samples/
 │   ├── NetDid.Samples.DidKey/               # did:key usage examples
 │   ├── NetDid.Samples.DidPeer/              # did:peer usage examples

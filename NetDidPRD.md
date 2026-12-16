@@ -740,22 +740,23 @@ public sealed class KeyPairSigner : ISigner
 
 ```
 
-`KeyInstanceSigner` (secure path) is what `ICapableKeyStore.CreateSignerAsync(alias, instanceId, algorithm)`
-returns. It signs through the store, so the private key never leaves it, and it is bound to one key
+`KeyInstanceSigner` (secure path) is the signer NetCrypto's `CapableInMemoryKeyStore` returns from
+`ICapableKeyStore.CreateSignerAsync(alias, instanceId, algorithm)`; a third-party store may return its
+own `ISigner`. It signs through the store, so the private key never leaves it, and it is bound to one key
 instance: after the alias is deleted and re-created, it throws `KeyNotFoundException` instead of signing
 with the new key. A secp256k1 `KeyInstanceSigner` is also an `IRecoverableDigestSigner`, which did:ethr
-writes take. NetCrypto owns both types; see its README and CHANGELOG (2.0.0 removed the alias-only
+writes take; `CreateSignerAsync` is typed `ISigner`, so cast it. NetCrypto owns both types; see its README and CHANGELOG (2.0.0 removed the alias-only
 `IKeyStore`/`InMemoryKeyStore`/`KeyStoreSigner`).
 
 **Why ISigner exists**: Without it, every DID method option type would need a `KeyPair` property — which forces callers to extract private key bytes and passes them across API boundaries. This makes HSM, Azure Key Vault, AWS KMS, and hardware authenticator integrations impossible, since those systems never expose private key material. With `ISigner`, the method implementation calls `signer.SignAsync(data)` without knowing or caring whether the key is in-memory or in a hardware enclave.
 
 ```csharp
 // Simple path — raw key pair:
-var signer = new KeyPairSigner(keyPair, cryptoProvider);
+ISigner simpleSigner = new KeyPairSigner(keyPair, cryptoProvider);
 
 // HSM path — key never leaves the vault, and the signer is bound to one key instance:
 var info = await keyStore.GetInfoAsync("my-update-key");
-var signer = await keyStore.CreateSignerAsync(
+ISigner storeSigner = await keyStore.CreateSignerAsync(
     "my-update-key", info!.InstanceId, KeyStoreAlgorithms.Ed25519);
 ```
 
@@ -2663,10 +2664,12 @@ The interface, its contract and its error taxonomy are NetCrypto's; its README (
 key store") is the reference. The properties NetDid relies on:
 
 - **Every operation names the key instance.** `GenerateAsync` and `ImportAsync` return a
-  `StoredKeyInfo` whose `InstanceId` identifies that key; `GetInfoAsync(alias)` and `ListKeysAsync()`
-  are how a caller rediscovers it. Signing, digest signing, key agreement, deletion and
-  `CreateSignerAsync(alias, instanceId, algorithm)` all take the instance id, so after an alias is deleted
-  and re-created, a stale request fails with `KeyNotFoundException` instead of using the new key.
+  `KeyMutationResult` whose `Info` (a `StoredKeyInfo`) carries the `InstanceId` that identifies that key;
+  `GetInfoAsync(alias)` and `ListKeysAsync()` are how a caller rediscovers it. Signing, digest signing,
+  key agreement, deletion and `CreateSignerAsync(alias, instanceId, algorithm)` all take the instance id.
+  After an alias is deleted and re-created, a stale signing, agreement or signer request fails with
+  `KeyNotFoundException` instead of using the new key, and a stale delete deletes nothing
+  (`KeyDeleteResult.Deleted` is `false`).
 - **Public metadata only.** `StoredKeyInfo` carries the alias, instance id, key type and public key,
   never private key material. There is no "get key pair" operation.
 - **Mutations are idempotent.** `GenerateAsync`, `ImportAsync` and `DeleteAsync` take a caller-minted
@@ -2738,14 +2741,29 @@ var result = await didWebVhMethod.CreateAsync(new DidWebVhCreateOptions
 ```
 
 For did:ethr, generate a `KeyType.Secp256k1` key and create the signer with `KeyStoreAlgorithms.Es256K`.
-The returned signer is also an `IRecoverableDigestSigner` and can be `DidEthrUpdateOptions.ControllerKey`.
-A signer fault, such as a stale instance, surfaces as `EthereumInteractionException` with the store's
-exception as `InnerException`, and nothing is broadcast.
+`CreateSignerAsync` is typed `ISigner`; NetCrypto's `KeyInstanceSigner` also implements
+`IRecoverableDigestSigner`, so cast it for `DidEthrUpdateOptions.ControllerKey`:
+
+```csharp
+var controllerKey = (IRecoverableDigestSigner)await keyStore.CreateSignerAsync(
+    "ethr-controller-key", created.Info.InstanceId, KeyStoreAlgorithms.Es256K);
+```
+
+A stale `KeyInstanceSigner` surfaces in did:ethr as `EthereumInteractionException` with the store's
+`KeyNotFoundException` as `InnerException`, and nothing is broadcast. Other signer faults are reported as
+did:ethr reports any dependency fault: an `ArgumentException`, `OperationCanceledException`,
+`TaskCanceledException` or `HttpRequestException` keeps its type, and anything else becomes
+`EthereumInteractionException`.
 
 The DID method implementation calls `signer.SignAsync(data)` (did:ethr: `SignDigestAsync`) and
 `signer.PublicKey` — it never knows or cares whether the key is in-memory or in a hardware enclave. This
 makes HSM, Azure Key Vault, AWS KMS, and FIDO2 integrations first-class citizens rather than afterthoughts.
-The tests in `KeyStoreSignerTests` (did:webvh and did:ethr) pin this seam.
+Because the signer is caller-supplied, each method checks what it returns before publishing: did:ethr
+recovers the signature's address and compares it with the sender, and did:webvh verifies each proof under
+the key the entry names (`CryptoVerificationException` if it does not verify). A cancelled token stops a
+did:webvh write before the signer runs, whether or not the signer checks the token. The tests in
+`KeyStoreSignerTests` (did:webvh and did:ethr), `SignerProofCheckTests` and `WriteCancellationTests` pin
+this seam.
 
 ---
 
@@ -3207,7 +3225,9 @@ For creating ZCAP invocations, zcap-dotnet needs to sign with a DID's key via `I
 ```csharp
 // The caller provides their DID and an ISigner (from KeyPair or key store):
 var did = "did:key:z6Mkf...";
-var signer = await keyStore.CreateSignerAsync("my-signing-key");
+// keyInstanceId: the StoredKeyInfo.InstanceId the store returned when it generated the key.
+var signer = await keyStore.CreateSignerAsync(
+    "my-signing-key", keyInstanceId, KeyStoreAlgorithms.Ed25519);
 var signature = await signer.SignAsync(payload);
 
 // The ZCAP invocation proof references:
@@ -3728,8 +3748,10 @@ var keyPair = keyGen.Generate(KeyType.Ed25519);
 var signer = new KeyPairSigner(keyPair, cryptoProvider);
 
 // Or with an HSM-backed key store:
-// var keyInfo = await keyStore.GenerateAsync("alice-main-key", KeyType.Ed25519);
-// var signer = await keyStore.CreateSignerAsync("alice-main-key");
+// var created = await keyStore.GenerateAsync(new KeyGenerateRequest(
+//     new KeyOperationId(Guid.NewGuid().ToString("N")), "alice-main-key", KeyType.Ed25519));
+// var signer = await keyStore.CreateSignerAsync(
+//     "alice-main-key", created.Info.InstanceId, KeyStoreAlgorithms.Ed25519);
 ```
 
 **Step 2: Create the signing identity (did:key) from the SAME key.**

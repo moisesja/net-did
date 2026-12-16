@@ -526,15 +526,17 @@ public class Issue109UnobservedTaskTests
         // client. Held by the closure so it neither faults nor finalizes.
         var hung = new TaskCompletionSource<EthereumTransactionReceipt?>(
             TaskCreationOptions.RunContinuationsAsynchronously);
-        // The deadline fires when the receipt is requested, after the broadcast, so the
-        // in-flight evidence below cannot depend on how fast preparation ran. A 250 ms
-        // wall-clock deadline used to race signing and pre-flight under full-suite load.
+        // The deadline fires from the test while the pipeline is parked on the hung receipt,
+        // after the broadcast, so the in-flight evidence below cannot depend on how fast
+        // preparation ran. A 250 ms wall-clock deadline used to race signing and pre-flight
+        // under full-suite load.
         var clock = new DeferredClock(TimeSpan.FromMinutes(1));
+        var receiptRequested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var client = new TokenIgnoringRpcClient(chain)
         {
             ReceiptFactory = () =>
             {
-                clock.DeliverDeadline();
+                receiptRequested.TrySetResult();
                 return hung.Task;
             }
         };
@@ -542,13 +544,18 @@ public class Issue109UnobservedTaskTests
         method.WriteDeadline = clock.Budget;
         method.WriteTimeProvider = clock;
 
-        var act = () => method.UpdateAsync(
+        var run = method.UpdateAsync(
             $"did:ethr:sepolia:{owner.Address}",
             new DidEthrUpdateOptions { ControllerKey = owner.Signer, AddServices = [Svc()] });
+        await receiptRequested.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        run.IsCompleted.Should().BeFalse("the write must be waiting on the hung receipt");
+        clock.DeliverDeadline();
 
-        var thrown = (await act.Should().ThrowAsync<EthereumInteractionException>()).Which;
+        Func<Task> finish = () => run.WaitAsync(TimeSpan.FromSeconds(5));
+        var thrown = (await finish.Should().ThrowAsync<EthereumInteractionException>()).Which;
 
         thrown.Message.Should().Contain("deadline");
+        hung.Task.IsCompleted.Should().BeFalse();
         Confirmed(thrown).Should().BeEmpty();
         InFlight(thrown).Should().ContainSingle();
     }

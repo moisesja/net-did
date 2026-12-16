@@ -4,8 +4,10 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using DataProofsDotnet;
 using DataProofsDotnet.DataIntegrity;
 using NetDid.Core;
+using NetDid.Core.Exceptions;
 using NetCrypto;
 using NetDid.Core.Model;
 using NetDid.Core.Serialization;
@@ -111,6 +113,11 @@ public sealed class DidWebVhMethod : DidMethodBase
     private async Task<DataIntegrityProofValue> CreateProofValueAsync(
         string entryJsonWithoutProof, ISigner signer, DateTimeOffset versionTime, CancellationToken ct)
     {
+        // Create, Update and Deactivate all sign here. Honour cancellation before the signer runs,
+        // so a cancelled write fails the same way whether or not the caller's ISigner checks the
+        // token itself (NetCrypto 2.0's signers do; a custom or remote signer may not).
+        ct.ThrowIfCancellationRequested();
+
         var verificationMethod = $"did:key:{signer.MultibasePublicKey}#{signer.MultibasePublicKey}";
         var created = WebVhTimestamp.Format(versionTime);
 
@@ -124,6 +131,18 @@ public sealed class DidWebVhMethod : DidMethodBase
 
         using var document = JsonDocument.Parse(entryJsonWithoutProof);
         var proof = await _suite.CreateProofAsync(document.RootElement, proofOptions, signer, ct);
+
+        // The ISigner seam is caller-supplied (HSM, KMS, remote service, third-party key store).
+        // Verify the proof under the key the entry names before publishing it, as resolution
+        // will: a signer that signs with a different key than it advertises would otherwise
+        // produce a "successful" write whose log no resolver accepts. did:ethr makes the same
+        // check by recovering the signer's address (TransactionPipeline).
+        var check = _suite.VerifyProof(
+            document.RootElement, proof, PublicKeyMaterial.FromMultikey(signer.MultibasePublicKey));
+        if (!check.Verified)
+            throw new CryptoVerificationException(
+                "The signer's proof does not verify under the key it advertises " +
+                $"({verificationMethod}). Nothing was produced.");
 
         // Echo the proof config the suite actually signed (it returns the options with the
         // proofValue filled in) so the wire DTO can't drift from the signed bytes.
