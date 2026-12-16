@@ -33,6 +33,26 @@ public class JwkMemberNameCaseTests
         "\"verificationMethod\":[{\"id\":\"#key-1\",\"type\":\"JsonWebKey2020\",\"publicKeyJwk\":{" + jwkMembers + "}}]," +
         "\"authentication\":[\"#key-1\"],\"assertionMethod\":[\"#key-1\"]}";
 
+    [Theory]
+    [InlineData("X")]
+    [InlineData("keys")]
+    [InlineData("Pub")]
+    public async Task Peer4_JwkNamingASecondKey_FailsClosed(string member)
+    {
+        var generator = new DefaultKeyGenerator();
+        using var keyA = generator.Generate(KeyType.Ed25519);
+        using var keyB = generator.Generate(KeyType.Ed25519);
+        var second = member == "X"
+            ? $"\"X\":\"{B64(keyB.PublicKey)}\""
+            : $"\"{member}\":{{\"x\":\"{B64(keyB.PublicKey)}\"}}";
+
+        var resolved = await new DidPeerMethod(generator).ResolveAsync(LongFormPeer4(DocWithJwk(
+            $"\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"{B64(keyA.PublicKey)}\",{second}")));
+
+        resolved.DidDocument.Should().BeNull("no document means no key to substitute");
+        resolved.ResolutionMetadata.Error.Should().Be("notFound");
+    }
+
     [Fact]
     public async Task Peer4_JwkWithXAndCapitalX_FailsClosed()
     {

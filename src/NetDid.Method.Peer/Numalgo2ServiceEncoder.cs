@@ -113,8 +113,15 @@ internal static class Numalgo2ServiceEncoder
             case 3: base64 += "="; break;
         }
 
+        var bytes = Convert.FromBase64String(base64);
+        // Convert ignores the unused low bits of the last character, so several strings decode to
+        // the same block. Require the one canonical base64url form, so a service has one DID string.
+        var canonical = Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        if (!string.Equals(canonical, encoded, StringComparison.Ordinal))
+            throw new FormatException("A did:peer:2 service block must be canonical base64url without padding.");
+
         // Strict: ill-formed UTF-8 must fail, not resolve as U+FFFD (issue #145).
-        var json = StrictUtf8.GetString(Convert.FromBase64String(base64));
+        var json = StrictUtf8.GetString(bytes);
         // The same consumption rules as Core (issues #121, #145): duplicate members fail closed
         // and every member name and string must decode, so a resolved service is always one the
         // writer can publish again.

@@ -15,6 +15,10 @@ namespace NetDid.Core.Tests.Serialization;
 /// key for NetDid and another for every case-sensitive consumer: a DID controller could show
 /// different keys to different verifiers. NetDid now refuses, as <see cref="JsonException"/>, a JWK
 /// with two member names equal ignoring case, or with a registered JWK parameter in the wrong case.
+/// IdentityModel also never consumes the value of names it recognizes without modeling them
+/// (<c>keys</c>, <c>priv</c>, <c>pub</c>, or names whose <c>ToUpperInvariant</c> lands on a parameter,
+/// such as <c>"u\u017Fe"</c>), and reads that member's nested object as top-level members. So NetDid
+/// also requires every parameter IdentityModel models to read exactly as written.
 /// RFC 7517 does not require this; it is a local hardening rule.
 /// </summary>
 public class JwkMemberNameCaseTests
@@ -38,6 +42,15 @@ public class JwkMemberNameCaseTests
             { "lone X", $"\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"X\":\"{x}\"" },
             { "lone KTY", $"\"KTY\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"{x}\"" },
             { "extension foo and FOO", $"\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"{x}\",\"foo\":1,\"FOO\":2" },
+            // IdentityModel recognizes these names but never consumes their values, so it reads the
+            // nested members as top-level JWK members (round-6 review).
+            { "nested x under keys object", $"\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"{x}\",\"keys\":{{\"x\":\"{y}\"}}" },
+            { "nested x under keys array", $"\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"{x}\",\"keys\":[{{\"x\":\"{y}\"}}]" },
+            { "nested x under Pub", $"\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"{x}\",\"Pub\":{{\"x\":\"{y}\"}}" },
+            { "nested x under PRIV", $"\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"{x}\",\"PRIV\":{{\"x\":\"{y}\"}}" },
+            { "nested x under u\u017Fe (long s)", $"\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"{x}\",\"u\u017Fe\":{{\"x\":\"{y}\"}}" },
+            { "nested x under x5t#\u017F256", $"\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"{x}\",\"x5t#\u017F256\":{{\"x\":\"{y}\"}}" },
+            { "nested crv switches the key type", $"\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"{x}\",\"keys\":{{\"crv\":\"X25519\"}}" },
         };
     }
 

@@ -216,7 +216,7 @@ public static class EthrDocumentBuilder
                         Id                   = vmId,
                         Type                 = "Ed25519VerificationKey2020",
                         Controller           = new Did(did),
-                        PublicKeyMultibase   = EncodeMultibase(a.Value, KeyType.Ed25519),
+                        PublicKeyMultibase   = EncodeMultibase(RequireKey(a.Value, KeyType.Ed25519), KeyType.Ed25519),
                     };
                     break;
 
@@ -227,7 +227,7 @@ public static class EthrDocumentBuilder
                         Id                   = vmId,
                         Type                 = "X25519KeyAgreementKey2020",
                         Controller           = new Did(did),
-                        PublicKeyMultibase   = EncodeMultibase(a.Value, KeyType.X25519),
+                        PublicKeyMultibase   = EncodeMultibase(RequireKey(a.Value, KeyType.X25519), KeyType.X25519),
                     };
                     break;
 
@@ -238,7 +238,7 @@ public static class EthrDocumentBuilder
                         Id                   = vmId,
                         Type                 = "Multikey",
                         Controller           = new Did(did),
-                        PublicKeyMultibase   = EncodeMultibaseRaw(a.Value),
+                        PublicKeyMultibase   = EncodeMultibaseRaw(RequireMultikey(a.Value)),
                     };
                     break;
 
@@ -345,6 +345,32 @@ public static class EthrDocumentBuilder
     /// Uses <see cref="KeyTypeExtensions.GetMulticodec"/> so the prefix is always
     /// in sync with the rest of the codebase — no hand-rolled magic numbers.
     /// </summary>
+    /// <summary>
+    /// Key bytes from an attribute must be a key of the declared type before they are encoded. The
+    /// base58 encoder is quadratic in its input, so an oversized value (a 64 KiB value takes seconds)
+    /// could otherwise exhaust the resolution deadline, and a wrong-length key is one no verifier can
+    /// use. EC points are checked too. BLS12-381 points are length-checked only, because their point
+    /// check needs the native blst library and did:ethr resolution does not otherwise depend on it.
+    /// Throws <see cref="ArgumentException"/>, which skips the entry.
+    /// </summary>
+    private static byte[] RequireKey(byte[] keyBytes, KeyType keyType)
+    {
+        if (!keyType.IsValidKeyLength(keyBytes.Length))
+            throw new ArgumentException($"The attribute is not a {keyType} public key of a valid length.");
+        if (keyType is KeyType.P256 or KeyType.P384 or KeyType.P521 or KeyType.Secp256k1
+            && !keyType.IsValidEcPoint(keyBytes))
+            throw new ArgumentException($"The attribute is not a valid {keyType} public key.");
+        return keyBytes;
+    }
+
+    /// <summary>A Multikey attribute must name a key type NetDid knows and hold a valid key of it.</summary>
+    private static byte[] RequireMultikey(byte[] multicodecPrefixedKey)
+    {
+        var (codec, keyBytes) = Multicodec.Decode(multicodecPrefixedKey);
+        RequireKey(keyBytes, KeyTypeExtensions.FromMulticodec(codec));
+        return multicodecPrefixedKey;
+    }
+
     private static string EncodeMultibase(byte[] keyBytes, KeyType keyType)
     {
         var code        = keyType.GetMulticodec();          // e.g. 0xed for Ed25519

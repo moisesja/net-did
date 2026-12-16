@@ -1,3 +1,4 @@
+using NetCid;
 using AwesomeAssertions;
 using NetCrypto;
 using NetDid.Method.Ethr.Crypto;
@@ -55,21 +56,22 @@ public class BrickProbeTests
 
     // A direct setAttribute from the identity's owner, bypassing NetDid's Update validation.
     private static async Task<DidEthrMethod> PublishRawAttributeAsync(
-        EmulatedEthereumChain chain, KeyPair owner, string address, string name, byte[] value)
+        EmulatedEthereumChain chain, KeyPair owner, string address, string name, byte[] value,
+        ulong gasLimit = 100_000)
     {
         await SendCalldataAsync(chain, owner, address,
-            Erc1056TransactionBuilder.SetAttribute(address, name, value, 86_400).DirectCalldata);
+            Erc1056TransactionBuilder.SetAttribute(address, name, value, 86_400).DirectCalldata, gasLimit);
         return MethodFor(chain);
     }
 
     private static async Task SendCalldataAsync(
-        EmulatedEthereumChain chain, KeyPair owner, string address, string calldata)
+        EmulatedEthereumChain chain, KeyPair owner, string address, string calldata, ulong gasLimit = 100_000)
     {
         var tx = new EthereumTransaction
         {
             Nonce    = await chain.GetTransactionCountAsync(address),
             GasPrice = 1_000_000_000,
-            GasLimit = 100_000,
+            GasLimit = gasLimit,
             To       = Registry,
             Data     = Convert.FromHexString(calldata[2..]),
             ChainId  = ChainId,
@@ -222,5 +224,58 @@ public class BrickProbeTests
         resolved.DidDocument!.VerificationMethod!.Where(vm => vm.PublicKeyJwk is not null)
             .Should().ContainSingle(label)
             .Which.PublicKeyJwk!.X.Should().Be(JwkConverter.ToPublicJwk(KeyType.Secp256k1, validKey).X);
+    }
+
+    /// <summary>
+    /// Ed25519, X25519 and Multikey attribute values used to be base58-encoded without a length check.
+    /// The encoder is quadratic in its input, so a 64 KiB value took seconds per resolution and a larger
+    /// one could exhaust the resolution deadline, making the DID <c>internalError</c>. A wrong-length
+    /// key was published as a verification method no verifier can use. Such values are now checked
+    /// before encoding and dropped, and a valid key next to them still appears.
+    /// </summary>
+    [Theory]
+    [InlineData("did/pub/Ed25519/veriKey/hex", 64 * 1024)]
+    [InlineData("did/pub/Multikey/veriKey/hex", 64 * 1024)]
+    [InlineData("did/pub/Ed25519/veriKey/hex", 31)]
+    [InlineData("did/pub/X25519/enc/hex", 33)]
+    public async Task OkpOrMultikeyAttribute_NotAValidKey_IsDroppedWithoutEncoding(string name, int length)
+    {
+        var chain = new EmulatedEthereumChain(Registry);
+        var (owner, address) = NewRawActor();
+        var did = $"did:ethr:sepolia:{address}";
+        var value = new byte[length];
+        new Random(7).NextBytes(value);
+        using var valid = new DefaultKeyGenerator().Generate(KeyType.Ed25519);
+        await PublishRawAttributeAsync(chain, owner, address, name, value, gasLimit: 30_000_000);
+        var method = await PublishRawAttributeAsync(chain, owner, address, "did/pub/Ed25519/veriKey/hex", valid.PublicKey);
+        // Generous for the bounded path (milliseconds); the unbounded 64 KiB encode took about 8 s.
+        method.ResolutionDeadline = TimeSpan.FromSeconds(3);
+
+        var resolved = await method.ResolveAsync(did);
+
+        resolved.ResolutionMetadata.Error.Should().BeNull($"{name} with {length} bytes");
+        resolved.DidDocument!.VerificationMethod!.Where(vm => vm.PublicKeyMultibase is not null)
+            .Should().ContainSingle()
+            .Which.PublicKeyMultibase.Should().Be(valid.MultibasePublicKey);
+    }
+
+    [Fact]
+    public async Task MultikeyAttribute_UnknownCodec_IsDropped_KnownCodecIsKept()
+    {
+        var chain = new EmulatedEthereumChain(Registry);
+        var (owner, address) = NewRawActor();
+        var did = $"did:ethr:sepolia:{address}";
+        using var valid = new DefaultKeyGenerator().Generate(KeyType.Ed25519);
+        await PublishRawAttributeAsync(chain, owner, address, "did/pub/Multikey/veriKey/hex",
+            Multicodec.Prefix(0x1234, new byte[32]));
+        var method = await PublishRawAttributeAsync(chain, owner, address, "did/pub/Multikey/veriKey/hex",
+            Multicodec.Prefix(KeyType.Ed25519.GetMulticodec(), valid.PublicKey));
+
+        var resolved = await method.ResolveAsync(did);
+
+        resolved.ResolutionMetadata.Error.Should().BeNull();
+        resolved.DidDocument!.VerificationMethod!.Where(vm => vm.Type == "Multikey")
+            .Should().ContainSingle()
+            .Which.PublicKeyMultibase.Should().Be(valid.MultibasePublicKey);
     }
 }

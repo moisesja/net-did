@@ -21,9 +21,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     signature by B verified for that verification method, while case-sensitive consumers read key A.
   - With `"crv":"X25519","Crv":"Ed25519"`, NetDid saw a signing key where others saw a key-agreement
     key. A DID controller could show different keys to different verifiers.
+  - IdentityModel also recognizes some names by `ToUpperInvariant` without consuming their value:
+    `keys`, `priv`, `pub`, and names that upper-case onto a parameter, such as `"u\u017Fe"` (the long
+    `ſ` upper-cases to `S`). It then reads that member's nested object as top-level members, so
+    `{"x":A,"keys":{"x":B}}` resolved to key B, and `"keys":{"crv":"X25519"}` changed the key type.
   - `DidDocumentSerializer.Deserialize` (and so did:peer:4 resolution and did:webvh state) now
-    refuses, as `JsonException`, a `publicKeyJwk` whose member names are equal ignoring case, or
-    that names a registered JWK parameter in the wrong case (for example a lone `"X"` or `"KTY"`).
+    refuses, as `JsonException`:
+    - a `publicKeyJwk` whose member names are equal ignoring case;
+    - one with a name IdentityModel recognizes but does not consume exactly (a lone `"X"` or `"KTY"`,
+      or `keys`, `priv`, `pub`);
+    - one in which any parameter IdentityModel models does not read exactly as written. This last
+      check holds whatever IdentityModel's reader does with names or nesting.
   - RFC 7517 does not require this; it is local hardening against the case-insensitive reader.
   - A did:peer:4 document with such a JWK fails closed as `notFound`, the existing contract for an
     undecodable did:peer:4 document.
@@ -36,7 +44,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     validity period.
   - The entry is now skipped like any other undecodable key, and keys published next to it still
     appear.
-  - Pinned by `BrickProbeTests.Secp256k1Attribute_OffTheCurve_IsSkippedNotBricking`.
+  - Ed25519, X25519 and Multikey attribute values are now checked before they are base58-encoded:
+    the key length, the EC point for EC types, and a known codec for Multikey. The encoder is
+    quadratic in its input: a 64 KiB value took about 8 s per resolution, and a larger one could
+    exhaust the resolution deadline (`internalError`). A wrong-length key, which was published as a
+    verification method no verifier could use, is now dropped, and so is a Multikey whose codec
+    NetDid does not know.
+  - Pinned by `BrickProbeTests.Secp256k1Attribute_OffTheCurve_IsSkippedNotBricking`,
+    `OkpOrMultikeyAttribute_NotAValidKey_IsDroppedWithoutEncoding` and
+    `MultikeyAttribute_UnknownCodec_IsDropped_KnownCodecIsKept`.
 - **A JSON `null` could be added to a did:webvh proof without the key.** DataProofsDotnet verifies a
   re-serialization of its proof model, which drops a `null` member (moisesja/dataproofs-dotnet#100).
   - So `"@context": null`, `"expires": null`, `"domain": null`, `"challenge": null`,
@@ -49,7 +65,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `created`, `expires`, `verificationMethod`, `proofPurpose`, `challenge`, `domain`, `nonce`,
     `previousProof`, `@context` and `proofValue`. Data Integrity gives each a non-null type.
   - A controller proof with one is `invalidDidLog` on resolution and `FormatException` for Update and
-    Deactivate (the existing malformed-proof contract). A witness proof with one does not count.
+    Deactivate (the existing malformed-proof contract). A witness proof with one makes
+    `did-witness.json` fail to parse (`witnessValidationFailed`), as other malformed witness proofs
+    already do, even beside a valid approval.
   - Extension members keep their `null` values, which the signature already covers.
   - Pinned by `NullProofMemberTests`.
 - **One key had several DID strings in did:key and did:peer.** Resolution decoded any multibase base,
@@ -65,7 +83,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     (`z`); another base is `invalidDid`. did:peer:2 Create refuses a signer key in another base.
   - `DefaultVerificationMethodResolver` refuses a non-`z` `publicKeyMultibase` with
     `FormatException`, its contract for a malformed Multikey.
-  - Pinned by `MultibaseHeaderTests` (did:key and did:peer) and
+  - A did:peer:2 service block must be canonical base64url without padding. `Convert` ignored the
+    unused low bits of the last character, so flipping one gave a second DID for the same document.
+  - Pinned by `MultibaseHeaderTests` (did:key and did:peer), `CanonicalServiceBlockTests` and
     `MultikeyInAnotherBase_ThrowsFormatException`.
 
 ### Changed

@@ -1074,19 +1074,47 @@ public static class DidDocumentSerializer
     /// <summary>Helper to convert JWK JSON string to JsonWebKey.</summary>
     private static class JsonWebKeyConverter
     {
-        /// <summary>The JWK parameter names Microsoft.IdentityModel's <c>JsonWebKey</c> reads.</summary>
-        private static readonly HashSet<string> RegisteredNames = new(StringComparer.Ordinal)
-        {
-            "alg", "crv", "d", "dp", "dq", "e", "k", "key_ops", "keys", "kid", "kty", "n", "oth",
-            "p", "q", "qi", "use", "x", "x5c", "x5t", "x5t#S256", "x5u", "y",
-        };
+        // Microsoft.IdentityModel's JsonWebKey reader is not a faithful JSON reader for this purpose:
+        // it matches names case-insensitively (last one wins), and a name it recognizes by
+        // ToUpperInvariant but has no branch for (keys, priv, pub, or "u\u017Fe", whose long s
+        // upper-cases to S) is never consumed, so it walks into that member's object or array and
+        // reads the nested members as top-level ones. Either way one JWK could name a different key
+        // for NetDid than for every case-sensitive consumer. RFC 7517 compares names exactly and
+        // ignores unrecognized members. The checks below are local hardening, not RFC requirements.
 
-        private static readonly HashSet<string> RegisteredNamesIgnoringCase =
-            new(RegisteredNames, StringComparer.OrdinalIgnoreCase);
+        /// <summary>String parameters JsonWebKey models, with their exact JWK names.</summary>
+        private static readonly (string Name, Func<JsonWebKey, string?> Read)[] StringParameters =
+        [
+            ("alg", k => k.Alg), ("crv", k => k.Crv), ("d", k => k.D), ("dp", k => k.DP),
+            ("dq", k => k.DQ), ("e", k => k.E), ("k", k => k.K), ("kid", k => k.Kid),
+            ("kty", k => k.Kty), ("n", k => k.N), ("p", k => k.P), ("q", k => k.Q),
+            ("qi", k => k.QI), ("use", k => k.Use), ("x", k => k.X), ("x5t", k => k.X5t),
+            ("x5t#S256", k => k.X5tS256), ("x5u", k => k.X5u), ("y", k => k.Y),
+        ];
+
+        /// <summary>String-list parameters JsonWebKey models, with their exact JWK names.</summary>
+        private static readonly (string Name, Func<JsonWebKey, IList<string>> Read)[] ListParameters =
+        [
+            ("key_ops", k => k.KeyOps), ("oth", k => k.Oth), ("x5c", k => k.X5c),
+        ];
+
+        /// <summary>Exact names JsonWebKey consumes.</summary>
+        private static readonly HashSet<string> ConsumedNames = new(
+            StringParameters.Select(p => p.Name).Concat(ListParameters.Select(p => p.Name)), StringComparer.Ordinal);
+
+        /// <summary>
+        /// Upper-cased names JsonWebKey recognizes: those it consumes, plus KEYS, PRIV and PUB, which
+        /// it recognizes but never consumes.
+        /// </summary>
+        private static readonly HashSet<string> RecognizedUpperNames = new(
+            ConsumedNames.Select(n => n.ToUpperInvariant()).Concat(["KEYS", "PRIV", "PUB"]), StringComparer.Ordinal);
 
         public static JsonWebKey FromJson(string json)
         {
-            RequireCaseExactMemberNames(json);
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            if (root.ValueKind == JsonValueKind.Object)
+                RequireExactMemberNames(root);
 
             JsonWebKey jwk;
             try
@@ -1110,34 +1138,67 @@ public static class DidDocumentSerializer
             // here rather than accept a key that cannot be written again.
             if (jwk.KeyOps.Contains(null!) || jwk.X5c.Contains(null!))
                 throw new JsonException("The verification method's publicKeyJwk has a null key_ops or x5c entry.");
+
+            RequireParsedAsWritten(root, jwk);
             return jwk;
         }
 
         /// <summary>
-        /// IdentityModel matches JWK member names case-insensitively, and the last one wins. RFC 7517
-        /// compares names exactly and requires unrecognized members to be ignored, so a conforming
-        /// consumer reads <c>"x"</c> and ignores <c>"X"</c>. Accepting either would let one JWK name
-        /// a different key for NetDid than for other consumers. Refuse two names equal ignoring case,
-        /// and a registered parameter name in the wrong case. This is local hardening; RFC 7517 does
-        /// not require it.
+        /// Refuse two names that IdentityModel would treat as one (equal after ToUpperInvariant, or
+        /// under OrdinalIgnoreCase), and any name it recognizes that is not one it consumes exactly
+        /// (a wrong-case parameter such as a lone "X", or keys, priv and pub).
         /// </summary>
-        private static void RequireCaseExactMemberNames(string json)
+        private static void RequireExactMemberNames(JsonElement root)
         {
-            using var document = JsonDocument.Parse(json);
-            if (document.RootElement.ValueKind != JsonValueKind.Object)
-                return; // IdentityModel reports a non-object JWK below.
-
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var member in document.RootElement.EnumerateObject())
+            var seenUpper = new HashSet<string>(StringComparer.Ordinal);
+            var seenIgnoringCase = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var member in root.EnumerateObject())
             {
-                if (!seen.Add(member.Name))
+                var upper = member.Name.ToUpperInvariant();
+                if (!seenUpper.Add(upper) || !seenIgnoringCase.Add(member.Name))
                     throw new JsonException(
                         "The verification method's publicKeyJwk has member names that differ only in letter case.");
-                if (!RegisteredNames.Contains(member.Name) && RegisteredNamesIgnoringCase.Contains(member.Name))
+                if (RecognizedUpperNames.Contains(upper) && !ConsumedNames.Contains(member.Name))
                     throw new JsonException(
-                        "The verification method's publicKeyJwk has a JWK parameter name in the wrong letter case.");
+                        $"The verification method's publicKeyJwk has a member '{member.Name}' that is not a JWK parameter name as written.");
             }
         }
+
+        /// <summary>
+        /// The invariant the checks above serve: every parameter JsonWebKey modeled must equal the
+        /// member of exactly that name in the JWK as written, or both must be absent. This holds
+        /// whatever IdentityModel's reader does with names or nesting.
+        /// </summary>
+        private static void RequireParsedAsWritten(JsonElement root, JsonWebKey jwk)
+        {
+            foreach (var (name, read) in StringParameters)
+            {
+                var written = root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out var value)
+                    ? value.ValueKind == JsonValueKind.String ? value.GetString() : throw Mismatch(name)
+                    : null;
+                var parsed = read(jwk);
+                if (!(written is null ? string.IsNullOrEmpty(parsed) : string.Equals(written, parsed, StringComparison.Ordinal)))
+                    throw Mismatch(name);
+            }
+
+            foreach (var (name, read) in ListParameters)
+            {
+                var written = new List<string?>();
+                if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out var value))
+                {
+                    if (value.ValueKind != JsonValueKind.Array)
+                        throw Mismatch(name);
+                    foreach (var entry in value.EnumerateArray())
+                        written.Add(entry.ValueKind == JsonValueKind.String ? entry.GetString() : throw Mismatch(name));
+                }
+
+                if (!written.SequenceEqual(read(jwk), StringComparer.Ordinal))
+                    throw Mismatch(name);
+            }
+        }
+
+        private static JsonException Mismatch(string name)
+            => new($"The verification method's publicKeyJwk member '{name}' does not read as written.");
     }
 
     // --- Deserialization converter for DidDocument ---

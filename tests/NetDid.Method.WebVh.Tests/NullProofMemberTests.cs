@@ -98,7 +98,33 @@ public class NullProofMemberTests
         http.SetWitnessResponse(DidUrlMapper.MapToWitnessUrl(did), Encoding.UTF8.GetBytes(file.ToJsonString()));
         var resolved = await method.ResolveAsync(did);
 
-        resolved.ResolutionMetadata.Error.Should().NotBeNull("a witness proof with a null member must not count");
+        // A malformed witness proof makes did-witness.json fail to parse, as other malformed witness
+        // proofs already do, so the approvals in it cannot meet the threshold.
+        resolved.ResolutionMetadata.Error.Should().Be("witnessValidationFailed");
         resolved.DidDocument.Should().BeNull();
+    }
+
+    /// <summary>
+    /// One null-member proof fails the whole witness file, even beside a valid approval for the same
+    /// version. This is the existing strict-parse rule for a malformed witness proof (round-6 review
+    /// pinned the behavior and corrected the CHANGELOG, which said such a proof "does not count").
+    /// </summary>
+    [Fact]
+    public async Task WitnessFile_NullMemberProofBesideAValidOne_FailsWitnessValidation()
+    {
+        var log = File.ReadAllText(FixturePath("issue135-witness-threshold-ts-did.jsonl"));
+        var witness = File.ReadAllText(FixturePath("issue135-witness-threshold-ts-did-witness.json"));
+        var did = JsonNode.Parse(log.Split('\n')[0])!["state"]!["id"]!.GetValue<string>();
+        var http = new MockWebVhHttpClient();
+        http.SetLogResponse(DidUrlMapper.MapToLogUrl(did), Encoding.UTF8.GetBytes(log));
+        var file = JsonNode.Parse(witness)!.AsArray();
+        var extra = file[0]!.DeepClone().AsObject();
+        extra["proof"]![0]!.AsObject()["expires"] = null;
+        file.Add(extra);
+        http.SetWitnessResponse(DidUrlMapper.MapToWitnessUrl(did), Encoding.UTF8.GetBytes(file.ToJsonString()));
+
+        var resolved = await new DidWebVhMethod(http).ResolveAsync(did);
+
+        resolved.ResolutionMetadata.Error.Should().Be("witnessValidationFailed");
     }
 }
