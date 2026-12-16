@@ -63,6 +63,28 @@ public class JwkMemberNameCaseTests
         act.Should().Throw<JsonException>(label);
     }
 
+    /// <summary>
+    /// The exact lowercase <c>pub</c> and <c>priv</c> (AKP members IdentityModel reads into properties
+    /// NetDid neither checks nor writes) and a JSON <c>null</c> for a modeled parameter are refused.
+    /// The control is the same JWK with that member omitted, which must still parse (PR #167 review).
+    /// </summary>
+    [Theory]
+    [InlineData("\"pub\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\"")]
+    [InlineData("\"priv\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\"")]
+    [InlineData("\"kid\":null")]
+    [InlineData("\"x5c\":null")]
+    public void Deserialize_RefusedOptionalMember_ThrowsJsonException_AndOmittingItParses(string member)
+    {
+        using var key = new DefaultKeyGenerator().Generate(KeyType.Ed25519);
+        var required = $"\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"{B64(key.PublicKey)}\"";
+
+        var withMember = () => DidDocumentSerializer.Deserialize(Document($"{required},{member}"), DidContentTypes.JsonLd);
+        var withoutMember = DidDocumentSerializer.Deserialize(Document(required), DidContentTypes.JsonLd);
+
+        withMember.Should().Throw<JsonException>(member);
+        withoutMember.VerificationMethod!.Single().PublicKeyJwk!.X.Should().Be(B64(key.PublicKey));
+    }
+
     [Fact]
     public void Deserialize_NormalJwkWithAnExtensionMember_StillWorks()
     {

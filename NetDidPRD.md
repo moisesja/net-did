@@ -1677,7 +1677,9 @@ public sealed record DidEthrCreateOptions : DidCreateOptions
        wrong-length and unknown-codec keys, so a `#delegate-N` it lists can be absent in NetDid; the
        numbering of the others still matches. A `did/pub/` name must match the reference grammar
        `^did\/(pub|svc)\/(\w+)(\/(\w+))?(\/(\w+))?$` (ASCII `\w`) to become a key; any other `did/pub/`
-       name is counted but builds nothing, as in the reference.
+       name is counted but builds nothing, as in the reference. `UpdateAsync` with `AddAttributes`
+       applies the same function before any RPC and refuses a `did/pub/` attribute it would not
+       publish, so a write never pays for a key the document omits; `RemoveAttributes` is unrestricted.
      - `did/svc/<serviceType>` → service endpoint. As in ethr-did-resolver, only names matching
        `^did/svc/(\w+)(/\w+)?(/\w+)?$` become services, typed by the first segment, while every
        `did/svc/` event still counts toward the `#service-N` index. The value is decoded as strict
@@ -2769,8 +2771,12 @@ For did:ethr, generate a `KeyType.Secp256k1` key and create the signer with `Key
 `IRecoverableDigestSigner`, so cast it for `DidEthrUpdateOptions.ControllerKey`:
 
 ```csharp
+// A secp256k1 key of its own; its InstanceId, not the did:webvh key's, names it below.
+var ethrKey = await keyStore.GenerateAsync(new KeyGenerateRequest(
+    new KeyOperationId(Guid.NewGuid().ToString("N")), "ethr-controller-key", KeyType.Secp256k1));
+
 var controllerKey = (IRecoverableDigestSigner)await keyStore.CreateSignerAsync(
-    "ethr-controller-key", created.Info.InstanceId, KeyStoreAlgorithms.Es256K);
+    "ethr-controller-key", ethrKey.Info.InstanceId, KeyStoreAlgorithms.Es256K);
 ```
 
 A stale `KeyInstanceSigner` surfaces in did:ethr as `EthereumInteractionException` with the store's

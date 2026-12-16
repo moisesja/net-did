@@ -125,6 +125,42 @@ public class WriteCancellationTests
         signer.Calls.Should().Be(callsAfterCreate, "no entry may be signed for a cancelled write");
     }
 
+    /// <summary>
+    /// The write checks its token before proof preparation, but a token cancelled during preparation
+    /// (parsing, serialization, the cryptosuite's hashing) used to reach the caller's signer anyway:
+    /// the adapter the cryptosuite signs through called it unconditionally (PR #167 review). Nothing a
+    /// caller supplies runs in that window, so the adapter is tested directly: at dispatch it refuses
+    /// a cancelled write token, or a cancelled token from the suite, and never calls the signer.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task SigningAdapter_TokenCancelledByDispatch_ThrowsWithoutCallingTheSigner(
+        bool writeTokenCancelled, bool suiteTokenCancelled)
+    {
+        var signer = NewSigner();
+        var adapter = new DidWebVhMethod.SnapshotSigner(
+            signer, signer.MultibasePublicKey, signer.PublicKey, new CancellationToken(writeTokenCancelled));
+
+        var act = () => adapter.SignAsync(new byte[64], new CancellationToken(suiteTokenCancelled));
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        signer.Calls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task SigningAdapter_LiveTokens_CallsTheSignerOnce()
+    {
+        var signer = NewSigner();
+        var adapter = new DidWebVhMethod.SnapshotSigner(
+            signer, signer.MultibasePublicKey, signer.PublicKey, CancellationToken.None);
+
+        var signature = await adapter.SignAsync(new byte[64], CancellationToken.None);
+
+        signature.Should().HaveCount(64);
+        signer.Calls.Should().Be(1);
+    }
+
     [Fact]
     public async Task Create_WithLiveToken_TokenIgnoringSignerStillSigns()
     {

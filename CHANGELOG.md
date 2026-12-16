@@ -64,9 +64,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     reference resolver counts but ignores, so a controller could show a signing key to NetDid
     verifiers that reference verifiers did not see. Such a name still consumes its `#delegate-N`
     number, as in the reference.
+  - `UpdateAsync` with `AddAttributes` now refuses, with `ArgumentException` before any RPC, a
+    `did/pub/` attribute the resolver would not publish as a key: a name outside the grammar above,
+    or a value that is not a usable key of the named algorithm. One function decides both, so a
+    successful Update never pays gas for a key the resolved document then omits (PR #167 review).
+    `did/svc/` attributes already had this rule (issue #145). `RemoveAttributes` stays unrestricted,
+    so such an attribute published by another tool can still be revoked.
   - Pinned by `BrickProbeTests.Secp256k1Attribute_OffTheCurve_IsSkippedNotBricking`,
     `OkpOrMultikeyAttribute_NotAValidKey_IsDroppedWithoutEncoding`,
-    `MultikeyAttribute_UnknownCodec_IsDropped_KnownCodecIsKept` and the `PubAttribute_Name…` tests.
+    `MultikeyAttribute_UnknownCodec_IsDropped_KnownCodecIsKept`, the `PubAttribute_Name…` tests,
+    `Update_PubAttributeTheResolverWouldNotPublish_ThrowsBeforeAnyRpc` and
+    `Update_RemoveAttributes_RevokesAnOutOfGrammarAttribute`.
 - **A JSON `null` could be added to a did:webvh proof without the key.** DataProofsDotnet verifies a
   re-serialization of its proof model, which drops a `null` member (moisesja/dataproofs-dotnet#100).
   - So `"@context": null`, `"expires": null`, `"domain": null`, `"challenge": null`,
@@ -199,7 +207,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `KeyPairSigner` checks the token, the outcome would otherwise have depended on the signer: a custom or
   remote `ISigner` that ignores the token now gets the same behaviour. Update and Deactivate already
   stopped for a token cancelled before log validation, and now also stop for one cancelled after it.
-  Pinned by `WriteCancellationTests`.
+  The token is checked again at the moment the signer is called, so one cancelled during proof
+  preparation (after the earlier check) never reaches a signer that ignores it, and no log is returned
+  (PR #167 review). Pinned by `WriteCancellationTests`.
 
 ### Fixed
 
@@ -224,8 +234,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SignerProofCheckTests`.
 - **did:peer:2 Create accepts a valid uncompressed EC key.** A signer that advertises an
   uncompressed P-256, P-384, P-521 or secp256k1 point in base58btc, a form a third-party key store
-  can keep, is now embedded as compressed SEC1, as did:peer:0 and did:key already do. Keys in any other
-  multibase encoding are handled exactly as before. Before, numalgo 2 embedded
+  can keep, is now embedded as compressed SEC1, as did:peer:0 and did:key already do. Supply signer
+  keys as base58btc (multibase prefix `z`): a key in any other multibase encoding is now refused (see
+  Security, "One key had several DID strings"). Before, numalgo 2 embedded
   the key as given and its own resolution refused it with `ArgumentException`. The compressed and
   uncompressed forms of one key now give the same DID, and an invalid point is still refused. Pinned
   by `Numalgo2UncompressedKeyTests`.

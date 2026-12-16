@@ -42,18 +42,6 @@ public class BrickProbeTests
                [KnownNetworks.Sepolia with { RpcUrl = "http://emulated.local" }],
                new DefaultKeyGenerator());
 
-    private static async Task<DidEthrMethod> WriteAttributeAsync(
-        EmulatedEthereumChain chain, KeyPairSigner signer, string did, string name, byte[] value)
-    {
-        var method = MethodFor(chain);
-        await method.UpdateAsync(did, new DidEthrUpdateOptions
-        {
-            ControllerKey = signer,
-            AddAttributes = [new DidEthrAttribute { Name = name, Value = value }],
-        });
-        return method;
-    }
-
     // A direct setAttribute from the identity's owner, bypassing NetDid's Update validation.
     private static async Task<DidEthrMethod> PublishRawAttributeAsync(
         EmulatedEthereumChain chain, KeyPair owner, string address, string name, byte[] value,
@@ -133,10 +121,12 @@ public class BrickProbeTests
     public async Task EveryPubAlgorithm_WithAnUndecodableValue_DoesNotBrickTheDid(string name)
     {
         var chain = new EmulatedEthereumChain(Registry);
-        var (signer, address) = NewActor();
+        var (owner, address) = NewRawActor();
         var did = $"did:ethr:sepolia:{address}";
 
-        var method = await WriteAttributeAsync(chain, signer, did, name, [1]);
+        // NetDid's Update refuses such a value (PR #167 review), so publish it as another
+        // ERC-1056 tool could; the resolver must still not brick the DID.
+        var method = await PublishRawAttributeAsync(chain, owner, address, name, [1]);
 
         var resolved = await method.ResolveAsync(did);
         resolved.ResolutionMetadata.Error.Should().BeNull($"'{name}' with a 1-byte value");
@@ -328,5 +318,85 @@ public class BrickProbeTests
         var resolved = await method.ResolveAsync($"did:ethr:sepolia:{address}");
 
         resolved.DidDocument!.VerificationMethod!.Should().ContainSingle(vm => vm.PublicKeyMultibase == key.MultibasePublicKey, name);
+    }
+
+    /// <summary>
+    /// PR #167 review: <c>UpdateAsync(AddAttributes)</c> sent and mined a <c>did/pub/</c> attribute
+    /// that the document builder then omitted (a name outside ethr-did-resolver's grammar, or a value
+    /// that is not a usable key), so the caller paid gas for a key that never appeared. The write path
+    /// now asks the builder's own function and refuses such an attribute before any RPC.
+    /// </summary>
+    public static TheoryData<string, string> UnpublishableKeyAttributes()
+    {
+        using var ed = new DefaultKeyGenerator().Generate(KeyType.Ed25519);
+        var offCurve = KeyType.Secp256k1.ToUncompressed(new DefaultKeyGenerator().Generate(KeyType.Secp256k1).PublicKey);
+        offCurve[^1] ^= 0x01;
+        return new TheoryData<string, string>
+        {
+            { "did/pub/Ed25519/sigAuth/he-x", Convert.ToHexString(ed.PublicKey) },
+            { "did/pub/Ed25519/sigAuth/x/y", Convert.ToHexString(ed.PublicKey) },
+            { "did/pub/Ed25519/sigAuth/", Convert.ToHexString(ed.PublicKey) },
+            { "did/pub/Ed25519/veriKey/hex", Convert.ToHexString(ed.PublicKey[..31]) },
+            { "did/pub/Multikey/veriKey/hex", Convert.ToHexString(Multicodec.Prefix(0x1234, new byte[32])) },
+            { "did/pub/Secp256k1/veriKey/hex", Convert.ToHexString(offCurve) },
+        };
+    }
+
+    [Theory]
+    [MemberData(nameof(UnpublishableKeyAttributes))]
+    public async Task Update_PubAttributeTheResolverWouldNotPublish_ThrowsBeforeAnyRpc(string name, string valueHex)
+    {
+        var chain = new EmulatedEthereumChain(Registry);
+        var (signer, address) = NewActor();
+
+        var act = () => MethodFor(chain).UpdateAsync($"did:ethr:sepolia:{address}", new DidEthrUpdateOptions
+        {
+            ControllerKey = signer,
+            AddAttributes = [new DidEthrAttribute { Name = name, Value = Convert.FromHexString(valueHex) }],
+        });
+
+        await act.Should().ThrowAsync<ArgumentException>(name);
+        chain.CurrentBlockNumber.Should().Be(0, "nothing may be broadcast");
+    }
+
+    [Fact]
+    public async Task Update_PubAttributeInsideTheGrammar_LandsAndAppears()
+    {
+        var chain = new EmulatedEthereumChain(Registry);
+        var (signer, address) = NewActor();
+        using var key = new DefaultKeyGenerator().Generate(KeyType.Ed25519);
+        var did = $"did:ethr:sepolia:{address}";
+        var method = MethodFor(chain);
+
+        var result = await method.UpdateAsync(did, new DidEthrUpdateOptions
+        {
+            ControllerKey = signer,
+            AddAttributes = [new DidEthrAttribute { Name = "did/pub/Ed25519/sigAuth/hex", Value = key.PublicKey }],
+        });
+
+        chain.CurrentBlockNumber.Should().Be(1);
+        result.DidDocument.VerificationMethod!.Should().ContainSingle(vm => vm.PublicKeyMultibase == key.MultibasePublicKey);
+        (await method.ResolveAsync(did)).DidDocument!.VerificationMethod!
+            .Should().ContainSingle(vm => vm.PublicKeyMultibase == key.MultibasePublicKey);
+    }
+
+    /// <summary>Revocation stays unrestricted, so an attribute published by another tool can be removed.</summary>
+    [Fact]
+    public async Task Update_RemoveAttributes_RevokesAnOutOfGrammarAttribute()
+    {
+        var chain = new EmulatedEthereumChain(Registry);
+        var (owner, address) = NewRawActor();
+        using var key = new DefaultKeyGenerator().Generate(KeyType.Ed25519);
+        const string name = "did/pub/Ed25519/sigAuth/he-x";
+        var method = await PublishRawAttributeAsync(chain, owner, address, name, key.PublicKey);
+        var blockBefore = chain.CurrentBlockNumber;
+
+        await method.UpdateAsync($"did:ethr:sepolia:{address}", new DidEthrUpdateOptions
+        {
+            ControllerKey = new KeyPairSigner(owner, new DefaultCryptoProvider()),
+            RemoveAttributes = [new DidEthrAttribute { Name = name, Value = key.PublicKey }],
+        });
+
+        chain.CurrentBlockNumber.Should().Be(blockBefore + 1, "the revocation is sent");
     }
 }

@@ -160,68 +160,66 @@ public class DefaultVerificationMethodResolverTests
     }
 
     /// <summary>
+    /// Public EC keys whose <c>x</c> starts with a zero byte, so trimming it is meaningful: curve, the
+    /// full-width JWK <c>x</c> and <c>y</c>, and the compressed SEC1 key the resolver must return.
+    /// Generated once with NetCrypto 2.0 and checked to round-trip as valid points.
+    /// </summary>
+    private static readonly Dictionary<KeyType, (string Crv, string X, string Y, string CompressedHex)> LeadingZeroXKeys = new()
+    {
+        [KeyType.P256] = ("P-256", "AH7duRfx_KYjDpQ-w7uR9p1Sduh0Mh-ALmKtM-KasPM", "mQvwZN7IGAsVMojVNyAjV2NUyNNRmzokZeuyzNplvio",
+            "02007eddb917f1fca6230e943ec3bb91f69d5276e874321f802e62ad33e29ab0f3"),
+        [KeyType.P384] = ("P-384", "AEJZIRwiyPtiOsgEJG-RvgGgtEBDiUyxUDex30Ok5pLmJmGqOQ81oQdBujWlOHws",
+            "x2jwXUAwdh5Lf8MznLAMRJvTYnsZY6rWzIdX8zivOyaIhGg14IEUfaLXcnN1_CCe",
+            "02004259211c22c8fb623ac804246f91be01a0b44043894cb15037b1df43a4e692e62661aa390f35a10741ba35a5387c2c"),
+        [KeyType.P521] = ("P-521", "AAUZ3DsqgrUZwPLTPPms1ujfnpYZkyXxA7LaBdXPipxuj_ykADFWtxZa2ZBpK1iNIqf4AfzUwve8maKsAeRUSGiu",
+            "AUu2LGUnvkHjfaXaI5hqo3DisScPrzfR0JaAFkW8-NIWFIpFKKEVXZmlhiFTzhyz2Fu7AoIvvYkkZNSdG4FC_gH6",
+            "02000519dc3b2a82b519c0f2d33cf9acd6e8df9e96199325f103b2da05d5cf8a9c6e8ffca4003156b7165ad990692b588d22a7f801fcd4c2f7bc99a2ac01e4544868ae"),
+        [KeyType.Secp256k1] = ("secp256k1", "APlxxn_xSiBe1rwlPuMtBIQ10eXYwkZzhQZy-SV7dAw", "oRLDUSqbpPAcb32hpJRV8Lx-eKRj0wQGrJcbZuaxtiA",
+            "0200f971c67ff14a205ed6bc253ee32d048435d1e5d8c24673850672f9257b740c"),
+    };
+
+    /// <summary>
     /// NetCrypto 2.0 (its #83) requires each EC JWK coordinate to be exactly the curve's width
     /// (RFC 7518 §6.2.1.2–3). NetCrypto 1.x accepted an x with its leading zero byte trimmed, or a y
     /// with an extra leading zero byte, when the point was on the curve, and refused an empty x as
     /// <see cref="CryptographicException"/>. The resolver now refuses all three as
-    /// <see cref="ArgumentException"/>, the #152 contract for a malformed JWK. The "full" control
-    /// resolves the same key at full width. Trimming needs an x that starts with 0x00: about 1 key in
-    /// 256 on P-256, P-384 and secp256k1, and about 1 in 2 on P-521.
+    /// <see cref="ArgumentException"/>, the #152 contract for a malformed JWK. Each case first resolves
+    /// the same fixed key at full width, so the refusal is about the coordinate, not the key.
     /// </summary>
     [Theory]
-    [InlineData(KeyType.P256, "full")]
     [InlineData(KeyType.P256, "trimmed")]
     [InlineData(KeyType.P256, "padded")]
     [InlineData(KeyType.P256, "empty")]
-    [InlineData(KeyType.P384, "full")]
     [InlineData(KeyType.P384, "trimmed")]
     [InlineData(KeyType.P384, "padded")]
-    [InlineData(KeyType.P521, "full")]
     [InlineData(KeyType.P521, "trimmed")]
     [InlineData(KeyType.P521, "padded")]
-    [InlineData(KeyType.Secp256k1, "full")]
     [InlineData(KeyType.Secp256k1, "trimmed")]
     [InlineData(KeyType.Secp256k1, "padded")]
     [InlineData(KeyType.Secp256k1, "empty")]
     public async Task NetCrypto2_EcJwkCoordinateNotFullWidth_ThrowsArgumentException(KeyType keyType, string coordinate)
     {
-        var generator = new DefaultKeyGenerator();
-        KeyPair? key = null;
-        JsonWebKey? jwk = null;
-        for (var attempt = 0; attempt < 100_000 && jwk is null; attempt++)
+        var (crv, x, y, compressedHex) = LeadingZeroXKeys[keyType];
+        var xBytes = Base64UrlEncoder.DecodeBytes(x);
+        xBytes[0].Should().Be(0x00, "the fixture's x starts with a zero byte");
+
+        var fullWidth = await CreateJwkResolver(new JsonWebKey { Kty = "EC", Crv = crv, X = x, Y = y }).ResolveKeyAsync(DidUrl);
+        var malformed = CreateJwkResolver(new JsonWebKey
         {
-            var candidate = generator.Generate(keyType);
-            var candidateJwk = JwkConverter.ToPublicJwk(candidate);
-            if (coordinate != "trimmed" || Base64UrlEncoder.DecodeBytes(candidateJwk.X)[0] == 0x00)
-                (key, jwk) = (candidate, candidateJwk);
-            else
-                candidate.Dispose();
-        }
-        jwk.Should().NotBeNull("an x coordinate starting with 0x00 occurs for at least 1 key in 256");
-        using var keyScope = key;
-        var x = Base64UrlEncoder.DecodeBytes(jwk!.X);
-        var resolver = CreateJwkResolver(new JsonWebKey
-        {
-            Kty = jwk.Kty,
-            Crv = jwk.Crv,
+            Kty = "EC",
+            Crv = crv,
             X = coordinate switch
             {
-                "trimmed" => Base64UrlEncoder.Encode(x[1..]),
+                "trimmed" => Base64UrlEncoder.Encode(xBytes[1..]),
                 "empty" => "",
-                _ => jwk.X
+                _ => x
             },
             // 1.x already refused an x with an extra zero byte, but accepted such a y.
-            Y = coordinate == "padded" ? Base64UrlEncoder.Encode([0x00, .. Base64UrlEncoder.DecodeBytes(jwk.Y)]) : jwk.Y
+            Y = coordinate == "padded" ? Base64UrlEncoder.Encode([0x00, .. Base64UrlEncoder.DecodeBytes(y)]) : y
         });
 
-        if (coordinate != "full")
-        {
-            await Assert.ThrowsAsync<ArgumentException>(() => resolver.ResolveKeyAsync(DidUrl));
-            return;
-        }
-
-        var (_, resolvedBytes) = Assert.IsType<(KeyType, byte[])>(await resolver.ResolveKeyAsync(DidUrl));
-        resolvedBytes.Should().Equal(key!.PublicKey);
+        Assert.IsType<(KeyType, byte[])>(fullWidth).Item2.Should().Equal(Convert.FromHexString(compressedHex));
+        await Assert.ThrowsAsync<ArgumentException>(() => malformed.ResolveKeyAsync(DidUrl));
     }
 
     /// <summary>

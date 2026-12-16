@@ -37,6 +37,14 @@ public sealed record DidEthrUpdateOptions : DidUpdateOptions
     /// entries that publish full key material (e.g. <c>did/pub/Ed25519/veriKey/base64</c>),
     /// which the implicit blockchainAccountId controller VM cannot provide.
     /// </summary>
+    /// <remarks>
+    /// An attribute the resolver would not publish is refused with <see cref="ArgumentException"/>
+    /// before any RPC, so nothing is paid for: a <c>did/svc/</c> name or value ethr-did-resolver would
+    /// not resolve, and a <c>did/pub/</c> attribute that would not become a key (a name outside
+    /// ethr-did-resolver's <c>did/pub/{algorithm}[/{purpose}[/{encoding}]]</c> grammar with
+    /// <c>[A-Za-z0-9_]+</c> segments, or a value that is not a usable key of that algorithm).
+    /// <c>RemoveAttributes</c> is not restricted.
+    /// </remarks>
     public IReadOnlyList<DidEthrAttribute>? AddAttributes { get; init; }
 
     /// <summary>Raw attribute revocations (<c>revokeAttribute</c>); Name and Value must match the original.</summary>

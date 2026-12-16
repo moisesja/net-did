@@ -1103,6 +1103,19 @@ public sealed class DidEthrMethod : DidMethodBase
                     "the value valid UTF-8 holding an RFC 3986 URI or a JSON map or set of them " +
                     "(W3C DID Core §5.4).",
                     "options");
+            // Likewise a did/pub/ attribute must be one the document builder publishes as a key: the
+            // same function decides both, so a successful Update never pays for a key the resolved
+            // document then omits (PR #167 review). Revocation stays unrestricted.
+            if (attribute.Name?.StartsWith("did/pub/", StringComparison.Ordinal) == true
+                && attribute.Value is not null
+                && EthrDocumentBuilder.TryBuildKeyMethod(did, did + "#delegate-0", attribute.Name, attribute.Value) is null)
+                throw new ArgumentException(
+                    $"{nameof(DidEthrUpdateOptions.AddAttributes)} contains a did/pub/ attribute that " +
+                    "would not resolve as a key: the name must be did/pub/<algorithm>[/<purpose>[/<encoding>]] " +
+                    "with [A-Za-z0-9_]+ segments (ethr-did-resolver's grammar), and the value a valid key " +
+                    "of that algorithm (for example a 32-byte Ed25519 key, a valid secp256k1 point, or a " +
+                    "Multikey of a key type NetDid knows).",
+                    "options");
             operations.Add(Erc1056TransactionBuilder.SetAttribute(
                 identity, attribute.Name!, attribute.Value!, ValiditySeconds(attribute.Validity)));
         }

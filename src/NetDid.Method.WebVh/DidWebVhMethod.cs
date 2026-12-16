@@ -143,7 +143,7 @@ public sealed class DidWebVhMethod : DidMethodBase
         try
         {
             proof = await _suite.CreateProofAsync(
-                document.RootElement, proofOptions, new SnapshotSigner(signer, signerMultibase, keyMaterial.KeyBytes), ct);
+                document.RootElement, proofOptions, new SnapshotSigner(signer, signerMultibase, keyMaterial.KeyBytes, ct), ct);
         }
         catch (ProofGenerationException ex)
         {
@@ -181,8 +181,12 @@ public sealed class DidWebVhMethod : DidMethodBase
     /// The caller's signer as the cryptosuite sees it. The key it reports is the value the write
     /// read once and checked, so the suite never calls the caller's getters again. A missing signing
     /// task or signature is reported as a signer fault instead of being dereferenced by the suite.
+    /// The write's token is checked immediately before the caller's signer runs: the write checks it
+    /// earlier too, but a token cancelled during proof preparation must not reach a signer that
+    /// ignores it (PR #167 review). The token the suite passes is checked as well.
     /// </summary>
-    private sealed class SnapshotSigner(ISigner inner, string multibase, ReadOnlyMemory<byte> publicKey) : ISigner
+    internal sealed class SnapshotSigner(
+        ISigner inner, string multibase, ReadOnlyMemory<byte> publicKey, CancellationToken writeToken) : ISigner
     {
         public KeyType KeyType => KeyType.Ed25519;
         public ReadOnlyMemory<byte> PublicKey => publicKey;
@@ -190,6 +194,8 @@ public sealed class DidWebVhMethod : DidMethodBase
 
         public async Task<byte[]> SignAsync(ReadOnlyMemory<byte> data, CancellationToken ct = default)
         {
+            writeToken.ThrowIfCancellationRequested();
+            ct.ThrowIfCancellationRequested();
             var pending = inner.SignAsync(data, ct)
                 ?? throw new CryptoVerificationException("The signer returned no signing task. Nothing was produced.");
             return await pending
