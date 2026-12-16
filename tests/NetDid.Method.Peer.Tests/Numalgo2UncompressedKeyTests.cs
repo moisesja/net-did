@@ -32,6 +32,7 @@ public class Numalgo2UncompressedKeyTests
     [Theory]
     [InlineData(KeyType.P256)]
     [InlineData(KeyType.P384)]
+    [InlineData(KeyType.P521)]
     [InlineData(KeyType.Secp256k1)]
     public async Task UncompressedEcKey_IsEmbeddedCompressed_AndResolves(KeyType keyType)
     {
@@ -59,5 +60,32 @@ public class Numalgo2UncompressedKeyTests
         var act = () => new DidPeerMethod(generator).CreateAsync(Options(new UncompressedSigner(KeyType.P256, offCurve)));
 
         await act.Should().ThrowAsync<ArgumentException>();
+    }
+
+    /// <summary>
+    /// Only base58btc input is rewritten. An uncompressed key in another multibase encoding is
+    /// refused exactly as before, so compression never gives one key a DID in a second encoding.
+    /// </summary>
+    [Fact]
+    public async Task UncompressedKeyInAnotherMultibaseEncoding_IsNotRewritten()
+    {
+        var generator = new DefaultKeyGenerator();
+        using var pair = generator.Generate(KeyType.P256);
+        var uncompressed = KeyType.P256.ToUncompressed(pair.PublicKey);
+        var signer = new AdvertisedMultibaseSigner(KeyType.P256, Multibase.Encode(
+            Multicodec.Prefix(KeyType.P256.GetMulticodec(), uncompressed), MultibaseEncoding.Base64Url));
+
+        var act = () => new DidPeerMethod(generator).CreateAsync(Options(signer));
+
+        await act.Should().ThrowAsync<ArgumentException>();
+    }
+
+    private sealed class AdvertisedMultibaseSigner(KeyType keyType, string multibase) : ISigner
+    {
+        public KeyType KeyType => keyType;
+        public ReadOnlyMemory<byte> PublicKey => Array.Empty<byte>();
+        public string MultibasePublicKey => multibase;
+        public Task<byte[]> SignAsync(ReadOnlyMemory<byte> data, CancellationToken ct = default)
+            => throw new NotSupportedException("Numalgo 2 Create does not sign.");
     }
 }

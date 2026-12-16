@@ -107,16 +107,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **did:webvh no longer returns a log its own resolver rejects when the signer misbehaves.** Create,
-  Update and Deactivate verify each proof they create under the key the entry names, and throw
-  `CryptoVerificationException` if it does not verify. The `ISigner` seam is caller-supplied. A signer
-  that signs with a different key than it advertises, such as a third-party key store or HSM adapter
-  with the old alias-only semantics, used to get a successful write whose log resolved as
-  `invalidDidLog`. did:ethr already makes the matching check by recovering the signature. Pinned by
+- **did:webvh no longer returns a log its own resolver rejects when the signer misbehaves.** The
+  `ISigner` seam is caller-supplied, and a signer could get a successful write whose log resolved as
+  `invalidDidLog`. Examples: a signer that signs with a different key than it advertises, such as a
+  third-party key store or HSM adapter with the old alias-only semantics; a key that rotates while a
+  signature is in flight; or an advertised key that is not an Ed25519 Multikey. Now:
+  - Create, Update and Deactivate read the signer's `MultibasePublicKey` once per write and use that
+    value for everything the entry says about the key.
+  - Create, and Deactivate under pre-rotation, refuse an advertised key that is not an Ed25519 Multikey
+    with `ArgumentException` before the signer runs, applying the rule the resolver applies to
+    `updateKeys`.
+  - Each proof is verified under the entry's key before the log is returned. A proof that does not
+    verify, or a signature the cryptosuite cannot use (for example not 64 bytes, which used to escape as
+    DataProofsDotnet's `ProofGenerationException`), throws `CryptoVerificationException`.
+  did:ethr already makes the matching check by recovering the signature. Pinned by
   `SignerProofCheckTests`.
 - **did:peer:2 Create accepts a valid uncompressed EC key.** A signer that advertises an
-  uncompressed P-256, P-384, P-521 or secp256k1 point, a form a third-party key store can keep, is
-  now embedded as compressed SEC1, as did:peer:0 and did:key already do. Before, numalgo 2 embedded
+  uncompressed P-256, P-384, P-521 or secp256k1 point in base58btc, a form a third-party key store
+  can keep, is now embedded as compressed SEC1, as did:peer:0 and did:key already do. Keys in any other
+  multibase encoding are handled exactly as before. Before, numalgo 2 embedded
   the key as given and its own resolution refused it with `ArgumentException`. The compressed and
   uncompressed forms of one key now give the same DID, and an invalid point is still refused. Pinned
   by `Numalgo2UncompressedKeyTests`.

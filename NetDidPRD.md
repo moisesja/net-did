@@ -2760,7 +2760,9 @@ The DID method implementation calls `signer.SignAsync(data)` (did:ethr: `SignDig
 makes HSM, Azure Key Vault, AWS KMS, and FIDO2 integrations first-class citizens rather than afterthoughts.
 Because the signer is caller-supplied, each method checks what it returns before publishing: did:ethr
 recovers the signature's address and compares it with the sender, and did:webvh verifies each proof under
-the key the entry names (`CryptoVerificationException` if it does not verify). A cancelled token stops a
+the key the entry names (`CryptoVerificationException` if it does not verify). did:webvh reads the
+signer's `MultibasePublicKey` once per write and refuses one that is not an Ed25519 Multikey before the
+signer runs. A cancelled token stops a
 did:webvh write before the signer runs, whether or not the signer checks the token. The tests in
 `KeyStoreSignerTests` (did:webvh and did:ethr), `SignerProofCheckTests` and `WriteCancellationTests` pin
 this seam.

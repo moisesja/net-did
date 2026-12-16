@@ -197,12 +197,17 @@ internal sealed class Numalgo2Handler
 
     /// <summary>
     /// did:peer:2 embeds EC keys as compressed SEC1, as numalgo 0 and did:key do. A signer may
-    /// advertise a valid uncompressed point (a third-party key store can keep that form), which
-    /// resolution would refuse; re-encode it compressed. Every other value is returned unchanged,
-    /// so resolution accepts or refuses it exactly as before.
+    /// advertise a valid uncompressed point in base58btc (a third-party key store can keep that
+    /// form), which resolution would refuse; re-encode it compressed. Every other value is returned
+    /// unchanged, so resolution accepts or refuses it exactly as before.
     /// </summary>
     private static string CompressUncompressedEcKey(string multibaseKey)
     {
+        // Only base58btc, the encoding the did:peer spec uses, is rewritten, so the compressed and
+        // uncompressed forms of one key give one DID. Other encodings are left exactly as before.
+        if (!multibaseKey.StartsWith('z'))
+            return multibaseKey;
+
         KeyType keyType;
         byte[] rawKey;
         try
