@@ -4,8 +4,10 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using DataProofsDotnet;
 using DataProofsDotnet.DataIntegrity;
 using NetDid.Core;
+using NetDid.Core.Exceptions;
 using NetCrypto;
 using NetDid.Core.Model;
 using NetDid.Core.Serialization;
@@ -108,10 +110,21 @@ public sealed class DidWebVhMethod : DidMethodBase
     /// <c>created</c> timestamp is a verbatim string carried through to the wire so the hashed
     /// proof configuration is byte-identical on verification.
     /// </summary>
+    /// <remarks>
+    /// <c>signerMultibase</c> is the signer's <see cref="ISigner.MultibasePublicKey"/>, read once by the
+    /// operation and used for everything the entry says about the key. The getter is caller code:
+    /// reading it again here could name one key in the entry and verify under another.
+    /// </remarks>
     private async Task<DataIntegrityProofValue> CreateProofValueAsync(
-        string entryJsonWithoutProof, ISigner signer, DateTimeOffset versionTime, CancellationToken ct)
+        string entryJsonWithoutProof, ISigner signer, string signerMultibase, DateTimeOffset versionTime,
+        CancellationToken ct)
     {
-        var verificationMethod = $"did:key:{signer.MultibasePublicKey}#{signer.MultibasePublicKey}";
+        // Create, Update and Deactivate all sign here. Honour cancellation before the signer runs,
+        // so a cancelled write fails the same way whether or not the caller's ISigner checks the
+        // token itself (NetCrypto 2.0's signers do; a custom or remote signer may not).
+        ct.ThrowIfCancellationRequested();
+
+        var verificationMethod = $"did:key:{signerMultibase}#{signerMultibase}";
         var created = WebVhTimestamp.Format(versionTime);
 
         var proofOptions = new DataIntegrityProof
@@ -122,8 +135,37 @@ public sealed class DidWebVhMethod : DidMethodBase
             ProofPurpose = "assertionMethod",
         };
 
+        // The write already checked this key is an Ed25519 Multikey, so decoding cannot fail.
+        var keyMaterial = PublicKeyMaterial.FromMultikey(signerMultibase);
+
         using var document = JsonDocument.Parse(entryJsonWithoutProof);
-        var proof = await _suite.CreateProofAsync(document.RootElement, proofOptions, signer, ct);
+        DataIntegrityProof proof;
+        try
+        {
+            proof = await _suite.CreateProofAsync(
+                document.RootElement, proofOptions, new SnapshotSigner(signer, signerMultibase, keyMaterial.KeyBytes, ct), ct);
+            // A token cancelled while a signer that ignores it was signing: the write returns no log
+            // (PR #167 review). Nothing after this point awaits or runs caller code.
+            ct.ThrowIfCancellationRequested();
+        }
+        catch (ProofGenerationException ex)
+        {
+            // The entry and options are ours, so this is the signer's output, for example a
+            // signature that is not 64 bytes. Report it like a signature that does not verify.
+            throw new CryptoVerificationException(
+                $"The signer did not produce a valid proof ({ex.Message}). Nothing was produced.", ex);
+        }
+
+        // The ISigner seam is caller-supplied (HSM, KMS, remote service, third-party key store).
+        // Verify the proof under the key the entry names before publishing it, as resolution
+        // will: a signer that signs with a different key than it advertises would otherwise
+        // produce a "successful" write whose log no resolver accepts. did:ethr makes the same
+        // check by recovering the signer's address (TransactionPipeline).
+        var check = _suite.VerifyProof(document.RootElement, proof, keyMaterial);
+        if (!check.Verified)
+            throw new CryptoVerificationException(
+                "The signer's proof does not verify under the key it advertises " +
+                $"({verificationMethod}). Nothing was produced.");
 
         // Echo the proof config the suite actually signed (it returns the options with the
         // proofValue filled in) so the wire DTO can't drift from the signed bytes.
@@ -136,6 +178,32 @@ public sealed class DidWebVhMethod : DidMethodBase
             ProofPurpose = proof.ProofPurpose!,
             ProofValue = proof.ProofValue!,
         };
+    }
+
+    /// <summary>
+    /// The caller's signer as the cryptosuite sees it. The key it reports is the value the write
+    /// read once and checked, so the suite never calls the caller's getters again. A missing signing
+    /// task or signature is reported as a signer fault instead of being dereferenced by the suite.
+    /// The write's token is checked immediately before the caller's signer runs: the write checks it
+    /// earlier too, but a token cancelled during proof preparation must not reach a signer that
+    /// ignores it (PR #167 review). The token the suite passes is checked as well.
+    /// </summary>
+    internal sealed class SnapshotSigner(
+        ISigner inner, string multibase, ReadOnlyMemory<byte> publicKey, CancellationToken writeToken) : ISigner
+    {
+        public KeyType KeyType => KeyType.Ed25519;
+        public ReadOnlyMemory<byte> PublicKey => publicKey;
+        public string MultibasePublicKey => multibase;
+
+        public async Task<byte[]> SignAsync(ReadOnlyMemory<byte> data, CancellationToken ct = default)
+        {
+            writeToken.ThrowIfCancellationRequested();
+            ct.ThrowIfCancellationRequested();
+            var pending = inner.SignAsync(data, ct)
+                ?? throw new CryptoVerificationException("The signer returned no signing task. Nothing was produced.");
+            return await pending
+                ?? throw new CryptoVerificationException("The signer returned no signature. Nothing was produced.");
+        }
     }
 
     public override string MethodName => "webvh";
@@ -165,6 +233,11 @@ public sealed class DidWebVhMethod : DidMethodBase
         if (createOptions.UpdateKey.KeyType != KeyType.Ed25519)
             throw new ArgumentException("did:webvh requires an Ed25519 update key.");
 
+        // Read the update key once: the document's verification method, the genesis updateKeys and
+        // the proof all name this value, and it is checked before anything is signed.
+        var updateKeyMultibase = createOptions.UpdateKey.MultibasePublicKey;
+        RequireEd25519UpdateKey(updateKeyMultibase);
+
         // Snapshot the caller's witness proofs once at the trust boundary, before any await: a
         // hostile IReadOnlyList can present different contents per enumeration, publishing an
         // artifact that differs from what was inspected (issue #135 review round 2, finding 3).
@@ -181,10 +254,10 @@ public sealed class DidWebVhMethod : DidMethodBase
             ScidGenerator.SafePlaceholder);
 
         // Step 2: Build the DID Document with safe placeholder
-        var docTemplate = BuildDocumentTemplate(didTemplate, createOptions);
+        var docTemplate = BuildDocumentTemplate(didTemplate, createOptions, updateKeyMultibase);
 
         // Step 3: Build the genesis log entry with safe placeholder
-        var genesisParams = BuildGenesisParameters(createOptions, ScidGenerator.SafePlaceholder);
+        var genesisParams = BuildGenesisParameters(createOptions, updateKeyMultibase, ScidGenerator.SafePlaceholder);
         RequireValidWitnessPolicy(genesisParams.Witness, nameof(options));
         if (genesisParams.Watchers is { } genesisWatchers)
             LogChainValidator.ValidateWatchers(genesisWatchers, 1);
@@ -224,7 +297,7 @@ public sealed class DidWebVhMethod : DidMethodBase
         // Step 8: Sign with Data Integrity Proof
         var proofJson = LogEntrySerializer.SerializeWithoutProof(finalEntry);
         var proofValue = await CreateProofValueAsync(
-            proofJson, createOptions.UpdateKey, finalEntry.VersionTime, ct);
+            proofJson, createOptions.UpdateKey, updateKeyMultibase, finalEntry.VersionTime, ct);
 
         finalEntry = finalEntry with { Proof = [proofValue] };
 
@@ -754,7 +827,7 @@ public sealed class DidWebVhMethod : DidMethodBase
 
         // Sign with Data Integrity Proof
         var proofValue = await CreateProofValueAsync(
-            entryJsonWithoutProof, updateOptions.SigningKey, newEntry.VersionTime, ct);
+            entryJsonWithoutProof, updateOptions.SigningKey, signerMultibase, newEntry.VersionTime, ct);
 
         newEntry = newEntry with { Proof = [proofValue] };
 
@@ -879,6 +952,9 @@ public sealed class DidWebVhMethod : DidMethodBase
             // this deactivation entry with that current key.
             PreRotationManager.ValidateKeyRotation(
                 signerMultibase, previousNextKeyHashes, entries.Count + 1);
+            // A committed key is only hash-checked; it becomes this entry's updateKeys, which the
+            // resolver requires to be an Ed25519 Multikey, so check that before signing.
+            RequireEd25519UpdateKey(signerMultibase);
             deactivationParams = new LogEntryParameters
             {
                 UpdateKeys = [signerMultibase],
@@ -921,7 +997,7 @@ public sealed class DidWebVhMethod : DidMethodBase
 
         // Sign with Data Integrity Proof
         var proofValue = await CreateProofValueAsync(
-            entryJsonWithoutProof, deactivateOptions.SigningKey, deactivationEntry.VersionTime, ct);
+            entryJsonWithoutProof, deactivateOptions.SigningKey, signerMultibase, deactivationEntry.VersionTime, ct);
 
         deactivationEntry = deactivationEntry with { Proof = [proofValue] };
 
@@ -1019,10 +1095,28 @@ public sealed class DidWebVhMethod : DidMethodBase
         return $"did:webvh:{placeholder}:{domain}";
     }
 
-    private static DidDocument BuildDocumentTemplate(string didTemplate, DidWebVhCreateOptions options)
+    /// <summary>
+    /// A key a write is about to name in <c>updateKeys</c> must be an Ed25519 Multikey before anything
+    /// is signed. The resolver applies the same rule to every entry
+    /// (<see cref="LogChainValidator.ValidateUpdateKeys"/>), so a write must not sign an entry it rejects.
+    /// </summary>
+    private static void RequireEd25519UpdateKey(string? multibase)
+    {
+        try
+        {
+            LogChainValidator.ValidateUpdateKeys([multibase!], version: 1);
+        }
+        catch (LogChainValidationException)
+        {
+            throw new ArgumentException(
+                "did:webvh requires an Ed25519 update key: the signer's MultibasePublicKey is not a valid Ed25519 Multikey.");
+        }
+    }
+
+    private static DidDocument BuildDocumentTemplate(
+        string didTemplate, DidWebVhCreateOptions options, string updateKeyMultibase)
     {
         var didValue = new Did(didTemplate);
-        var updateKeyMultibase = options.UpdateKey.MultibasePublicKey;
         var vmId = $"{didTemplate}#{updateKeyMultibase}";
 
         var verificationMethods = new List<VerificationMethod>
@@ -1075,7 +1169,7 @@ public sealed class DidWebVhMethod : DidMethodBase
     }
 
     private static LogEntryParameters BuildGenesisParameters(DidWebVhCreateOptions options,
-        string scidPlaceholder)
+        string updateKeyMultibase, string scidPlaceholder)
     {
         WitnessConfig? witness = null;
         if (options.WitnessDids is { Count: > 0 } || options.WitnessThreshold != 0)
@@ -1095,7 +1189,7 @@ public sealed class DidWebVhMethod : DidMethodBase
         {
             Method = MethodVersion,
             Scid = scidPlaceholder,
-            UpdateKeys = [options.UpdateKey.MultibasePublicKey],
+            UpdateKeys = [updateKeyMultibase],
             NextKeyHashes = options.PreRotationCommitments,
             Watchers = options.Watchers?.ToArray(),
             Deactivated = false,

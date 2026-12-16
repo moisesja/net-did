@@ -1,5 +1,33 @@
 # Lessons
 
+- To stop a dependency's parser from reading data differently from the wire, check the result against the input,
+  not a list of the parser's quirks. The first JWK fix refused case-variant names; Microsoft.IdentityModel also
+  recognizes `keys`/`priv`/`pub` and `ToUpperInvariant` matches (`"u\u017Fe"`) without consuming them, and then
+  reads a nested object's members as top-level ones, so `{"x":A,"keys":{"x":B}}` still resolved to B. The fix
+  that holds is an invariant: every parameter the parser models must equal the exact-name member as written.
+  Prove such an invariant independently by disabling the cheaper pre-checks and re-running the attacks.
+  (PR #167 security fixes, round 6.)
+
+- A verify gate that builds with `--no-restore` never sees NuGet audit warnings (NU19xx). For a dependency
+  change, run `dotnet restore --force` on both the base and the branch and read the warnings: `main` resolved
+  `Microsoft.Bcl.Cryptography` 10.0.2 (high-severity advisory) transitively, and the bump fixed it without anyone
+  noticing. Before writing "update the family together", scan the owner's own published sibling packages against
+  the new dependency: `DidComm.Adapters.NetDid` 1.5.1 has an open-ended NetDid range and fails to load against
+  NetCrypto 2.0. (NetCrypto 2.0 upgrade review.)
+
+- When replacing a wall-clock deadline in a test with a controllable clock, start the operation, wait for the
+  checkpoint the test names, assert the run is still pending, then deliver the deadline from the test. Delivering
+  it synchronously inside the dependency call only exercises the already-cancelled path, and mutations that make a
+  wait ignore the token after dispatch pass. Mutation-test the converted test against the regression it guards,
+  not just a slow-machine mutation. (NetCrypto 2.0 upgrade review.)
+
+- A caller-supplied signer seam needs the same post-sign check in every DID method. did:ethr recovered each
+  signature; did:webvh did not, so a signer that signed with another key than it advertised got a "successful"
+  write whose log the library's own resolver rejected. When a dependency changes signer semantics (NetCrypto 2.0's
+  `KeyInstanceSigner`, token checks in `KeyPairSigner`), audit how each method handles the signer's output, its
+  exceptions and the cancellation token, and make the method's contract independent of the signer type.
+  (NetCrypto 2.0 upgrade review.)
+
 - When a write is followed by resolution, apply the resolver's DID syntax before acquiring
   dependencies or broadcasting. Test the invalid forms against each write entry point, and
   retain a valid mixed-case address control. For dependency cancellation around an elapsed

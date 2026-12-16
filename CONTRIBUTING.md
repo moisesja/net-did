@@ -226,7 +226,7 @@ To implement a new DID method (e.g., `did:web`):
 NetDid carries **no cryptographic primitives or native code**. All key generation, signing,
 verification, key agreement, JWK conversion, and the BBS+ / BLS12-381 native payloads are
 provided by the [**NetCrypto**](https://www.nuget.org/packages/NetCrypto) package (the
-[`crypto-dotnet`](https://github.com/moisesja/crypto-dotnet) repository), consumed via `dotnet
+[`crypto-dotnet`](https://github.com/OpaqAI/crypto-dotnet) repository), consumed via `dotnet
 restore` with no manual build step. did:webvh Data Integrity proofs come from
 [**DataProofsDotnet**](https://www.nuget.org/packages/DataProofsDotnet.Core). Adding a new key
 type or cryptographic capability is a change in those repositories, not here — NetDid only

@@ -37,6 +37,14 @@ public sealed record DidEthrUpdateOptions : DidUpdateOptions
     /// entries that publish full key material (e.g. <c>did/pub/Ed25519/veriKey/base64</c>),
     /// which the implicit blockchainAccountId controller VM cannot provide.
     /// </summary>
+    /// <remarks>
+    /// An attribute the resolver would not publish is refused with <see cref="ArgumentException"/>
+    /// before any RPC, so nothing is paid for: a <c>did/svc/</c> name or value ethr-did-resolver would
+    /// not resolve, and a <c>did/pub/</c> attribute that would not become a key (a name outside
+    /// ethr-did-resolver's <c>did/pub/{algorithm}[/{purpose}[/{encoding}]]</c> grammar with
+    /// <c>[A-Za-z0-9_]+</c> segments, or a value that is not a usable key of that algorithm).
+    /// <c>RemoveAttributes</c> is not restricted.
+    /// </remarks>
     public IReadOnlyList<DidEthrAttribute>? AddAttributes { get; init; }
 
     /// <summary>Raw attribute revocations (<c>revokeAttribute</c>); Name and Value must match the original.</summary>
@@ -48,6 +56,8 @@ public sealed record DidEthrUpdateOptions : DidUpdateOptions
     /// DID then resolves with <c>deactivated: true</c>. Prefer
     /// <c>DidEthrMethod.DeactivateAsync</c>, which names that intent. See
     /// <see cref="DidEthrDeactivateOptions"/> for why this is not an irreversible lock.</para>
+    /// <para>With the zero address, the same Update may not also add attributes, services or
+    /// delegates: the DID would resolve with none of them, so they are refused before any RPC.</para>
     /// </summary>
     public string? NewOwnerAddress { get; init; }
 
@@ -75,8 +85,8 @@ public sealed record DidEthrDelegate
     public required string DelegateType { get; init; }     // "veriKey", "sigAuth"
     public required string DelegateAddress { get; init; }
 
-    /// <summary>How long the delegation stays valid. Used by additions; ignored — and
-    /// therefore optional — for revocations.</summary>
+    /// <summary>How long the delegation stays valid, at least one second (the registry counts whole
+    /// seconds). Used by additions; ignored — and therefore optional — for revocations.</summary>
     public TimeSpan Validity { get; init; } = TimeSpan.FromDays(365);
 }
 
@@ -84,6 +94,8 @@ public sealed record DidEthrServiceAttribute
 {
     public required string ServiceType { get; init; }
     public required string ServiceEndpoint { get; init; }
+
+    /// <summary>At least one second (the registry counts whole seconds). Used by additions.</summary>
     public TimeSpan Validity { get; init; } = TimeSpan.FromDays(365 * 10);
 }
 
@@ -95,6 +107,7 @@ public sealed record DidEthrAttribute
 
     public required byte[] Value { get; init; }
 
-    /// <summary>Used by additions; ignored for removals.</summary>
+    /// <summary>At least one second (the registry counts whole seconds). Used by additions; ignored
+    /// for removals.</summary>
     public TimeSpan Validity { get; init; } = TimeSpan.FromDays(365 * 10);
 }

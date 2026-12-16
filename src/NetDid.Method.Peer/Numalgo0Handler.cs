@@ -57,6 +57,10 @@ internal sealed class Numalgo0Handler
     {
         // methodSpecificId starts with '0', skip it to get the multibase portion
         var multibaseKey = methodSpecificId[1..];
+        // The peer DID ABNF fixes transform = "z" (base58-btc); another multibase base would give
+        // one key a second DID string.
+        if (!multibaseKey.StartsWith('z'))
+            throw new FormatException("A did:peer:0 key must be base58-btc (multibase prefix 'z').");
         var decoded = Multibase.Decode(multibaseKey);
         var (codec, rawKey) = Multicodec.Decode(decoded);
         var keyType = KeyTypeExtensions.FromMulticodec(codec);

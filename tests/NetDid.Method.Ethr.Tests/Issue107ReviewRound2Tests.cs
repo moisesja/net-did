@@ -103,15 +103,29 @@ public class Issue107ReviewRound2Tests
     {
         var chain = new EmulatedEthereumChain(Registry);
         var owner = NewActor();
-        var hostile = new LifecycleRpcClient(chain) { AlwaysPending = true };
+        // The deadline fires from the test while the pipeline waits between pending-receipt
+        // polls, after the broadcast. A 25 ms wall-clock deadline raced signing and pre-flight
+        // on a loaded machine.
+        var clock = new DeferredClock(TimeSpan.FromMinutes(1));
+        var receiptPolled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hostile = new LifecycleRpcClient(chain)
+        {
+            AlwaysPending = true,
+            BeforeReceipt = () => receiptPolled.TrySetResult(),
+        };
         var method = MethodFor(hostile);
-        method.WriteDeadline = TimeSpan.FromMilliseconds(25);
+        method.WriteDeadline = clock.Budget;
+        method.WriteTimeProvider = clock;
 
-        var act = () => method.UpdateAsync(
+        var run = method.UpdateAsync(
             $"did:ethr:sepolia:{owner.Address}",
             new DidEthrUpdateOptions { ControllerKey = owner.Signer, AddServices = [Svc()] });
+        await receiptPolled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        run.IsCompleted.Should().BeFalse("the write must be waiting for a pending receipt");
+        clock.DeliverDeadline();
 
-        var thrown = (await act.Should().ThrowAsync<EthereumInteractionException>()).Which;
+        Func<Task> finish = () => run.WaitAsync(TimeSpan.FromSeconds(5));
+        var thrown = (await finish.Should().ThrowAsync<EthereumInteractionException>()).Which;
 
         thrown.Message.Should().Contain("deadline");
         Confirmed(thrown).Should().BeEmpty();
@@ -369,15 +383,29 @@ public class Issue107ReviewRound2Tests
     {
         var chain = new EmulatedEthereumChain(Registry);
         var owner = NewActor();
-        var hostile = new LifecycleRpcClient(chain) { NeverCompleteOwnerCallOnCall = 2 };
+        // The deadline fires from the test while the post-write read-back hangs, after the
+        // receipt confirmed. A 50 ms wall-clock deadline raced the send and the receipt on a
+        // loaded machine.
+        var clock = new DeferredClock(TimeSpan.FromMinutes(1));
+        var readBackHung = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hostile = new LifecycleRpcClient(chain)
+        {
+            NeverCompleteOwnerCallOnCall = 2,
+            OnNeverCompletingCall = () => readBackHung.TrySetResult(),
+        };
         var method = MethodFor(hostile);
-        method.WriteDeadline = TimeSpan.FromMilliseconds(50);
+        method.WriteDeadline = clock.Budget;
+        method.WriteTimeProvider = clock;
 
-        var act = () => method.UpdateAsync(
+        var run = method.UpdateAsync(
             $"did:ethr:sepolia:{owner.Address}",
             new DidEthrUpdateOptions { ControllerKey = owner.Signer, AddServices = [Svc()] });
+        await readBackHung.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        run.IsCompleted.Should().BeFalse("the write must be waiting on the hung read-back");
+        clock.DeliverDeadline();
 
-        var thrown = (await act.Should().ThrowAsync<EthereumInteractionException>()).Which;
+        Func<Task> finish = () => run.WaitAsync(TimeSpan.FromSeconds(5));
+        var thrown = (await finish.Should().ThrowAsync<EthereumInteractionException>()).Which;
 
         chain.CurrentBlockNumber.Should().Be(1);
         thrown.Message.Should().Contain("deadline");
@@ -480,6 +508,7 @@ public class Issue107ReviewRound2Tests
         public bool CancelSendWithoutToken { get; init; }
         public bool AlwaysPending { get; init; }
         public Action? BeforeReceipt { get; init; }
+        public Action? OnNeverCompletingCall { get; init; }
         public ulong? GasPriceOverride { get; init; }
         public ulong? NonceOverride { get; init; }
         public Func<string, string, string?>? CallOverride { get; init; }
@@ -490,12 +519,19 @@ public class Issue107ReviewRound2Tests
         public int SendCount => _sendCount;
 
         public Task<string> CallAsync(string to, string data, CancellationToken ct = default)
-            => NeverCompleteOwnerCall || ++_callCount == NeverCompleteOwnerCallOnCall
-                ? new TaskCompletionSource<string>(
-                    TaskCreationOptions.RunContinuationsAsynchronously).Task
-                : CallOverride?.Invoke(to, data) is { } forged
+        {
+            if (NeverCompleteOwnerCall || ++_callCount == NeverCompleteOwnerCallOnCall)
+            {
+                var never = new TaskCompletionSource<string>(
+                    TaskCreationOptions.RunContinuationsAsynchronously).Task;
+                OnNeverCompletingCall?.Invoke();
+                return never;
+            }
+
+            return CallOverride?.Invoke(to, data) is { } forged
                 ? Task.FromResult(forged)
                 : inner.CallAsync(to, data, ct);
+        }
 
         public Task<IReadOnlyList<EthereumLogEntry>> GetLogsAsync(
             EthereumLogFilter filter, CancellationToken ct = default)

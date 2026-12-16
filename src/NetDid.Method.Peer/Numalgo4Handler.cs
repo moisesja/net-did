@@ -85,6 +85,11 @@ internal sealed class Numalgo4Handler
         var shortForm = body[..colonIndex];
         var longForm = body[(colonIndex + 1)..];
 
+        // The long form is base58-btc (multibase prefix 'z'), like the short form compared below. A
+        // long form in another base is a second DID for the same document, so it is malformed.
+        if (!longForm.StartsWith('z'))
+            throw new FormatException("A did:peer:4 long form must be base58-btc (multibase prefix 'z').");
+
         // Decode long-form: multibase decode → strip multicodec JSON prefix → UTF-8 JSON
         byte[] multicodecPrefixed;
         try

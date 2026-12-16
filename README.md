@@ -12,7 +12,7 @@ A specification-compliant .NET library for Decentralized Identifiers (DIDs). Net
 - **BBS+ signatures**: Multi-message signing with selective disclosure proofs (IETF draft-10)
 - **W3C DID Core 1.0** compliant DID Document model and serialization
 - **Dual content types**: `application/did+ld+json` (JSON-LD) and `application/did+json`
-- **Pluggable key storage**: Bring your own HSM, vault, or file-based key store via `IKeyStore`
+- **Pluggable key storage**: Bring your own HSM, vault, or cloud KMS via NetCrypto's `ICapableKeyStore`; store-backed signers plug into every DID method that signs
 - **Resolver infrastructure**: Composite routing, caching, and W3C DID URL dereferencing (fragment, service, serviceType, verificationRelationship)
 - **JWK conversion**: Round-trip between raw key bytes and JSON Web Keys
 - **DI integration**: `services.AddNetDid()` for Microsoft.Extensions.DependencyInjection, or use standalone with zero framework opinions
@@ -21,10 +21,10 @@ A specification-compliant .NET library for Decentralized Identifiers (DIDs). Net
 > **Cryptography is provided by [NetCrypto](https://www.nuget.org/packages/NetCrypto).** NetDid
 > carries no cryptographic primitives — key generation, signing, verification, key agreement,
 > BBS+, JWK conversion, and the native crypto payloads all come from NetCrypto (the
-> [`crypto-dotnet`](https://github.com/moisesja/crypto-dotnet) project). `did:webvh` Data Integrity
+> [`crypto-dotnet`](https://github.com/OpaqAI/crypto-dotnet) project). `did:webvh` Data Integrity
 > proofs are produced and verified by
 > [DataProofsDotnet](https://www.nuget.org/packages/DataProofsDotnet.Core). Types like `KeyType`,
-> `DefaultKeyGenerator`, `ISigner`, and `InMemoryKeyStore` live in the `NetCrypto` namespace.
+> `DefaultKeyGenerator`, `ISigner`, and `CapableInMemoryKeyStore` live in the `NetCrypto` namespace.
 
 ## Installation
 
@@ -937,15 +937,30 @@ DidDocument restored = DidDocumentSerializer.Deserialize(jsonLd, DidContentTypes
 
 ## Key Store
 
+Keys can live in a key store, where the private key never leaves the store. NetCrypto's
+`ICapableKeyStore` is the interface to implement for an HSM, vault, or cloud KMS;
+`CapableInMemoryKeyStore` is its reference implementation, for tests and development only.
+
 ```csharp
 using NetCrypto;
 
-var store = new InMemoryKeyStore(keyGen, crypto);
-var info = await store.GenerateAsync("my-signing-key", KeyType.Ed25519);
+using var store = new CapableInMemoryKeyStore(keyGen, crypto);
 
-ISigner signer = await store.CreateSignerAsync("my-signing-key");
+var created = await store.GenerateAsync(new KeyGenerateRequest(
+    new KeyOperationId(Guid.NewGuid().ToString("N")), "my-signing-key", KeyType.Ed25519));
+
+ISigner signer = await store.CreateSignerAsync(
+    "my-signing-key", created.Info.InstanceId, KeyStoreAlgorithms.Ed25519);
 byte[] sig = await signer.SignAsync("payload"u8.ToArray());
 ```
+
+NetCrypto's store returns a `KeyInstanceSigner`, which is bound to one key instance: if the alias is
+deleted and re-created, the old signer throws `KeyNotFoundException` instead of signing with the new
+key. Pass the signer wherever a DID method takes an `ISigner`, such as
+`DidWebVhCreateOptions.UpdateKey`. For did:ethr, create a secp256k1 key with
+`KeyStoreAlgorithms.Es256K` and cast the signer, which also implements `IRecoverableDigestSigner`, for
+`DidEthrUpdateOptions.ControllerKey`. Because the signer is caller-supplied, did:webvh verifies each proof
+it creates and did:ethr recovers each signature before anything is published.
 
 ## Document Builder
 
@@ -1032,7 +1047,7 @@ The cryptographic interfaces are provided by **NetCrypto** (the `NetCrypto` name
 
 | Interface | Purpose |
 |-----------|---------|
-| `IKeyStore` | Pluggable key storage — swap in HSM, vault, or cloud KMS |
+| `ICapableKeyStore` | Pluggable key storage — swap in HSM, vault, or cloud KMS |
 | `ISigner` | Signing abstraction — works with in-memory keys or secure enclaves |
 | `IKeyGenerator` | Key pair generation and derivation for all supported key types |
 | `ICryptoProvider` | Low-level sign, verify, and key agreement operations |
@@ -1080,14 +1095,14 @@ netdid/
 │   ├── NetDid.Method.Ethr/                  # did:ethr method (full CRUD, ERC-1056)
 │   └── NetDid.Extensions.DependencyInjection/  # Microsoft DI integration
 ├── tests/
-│   ├── NetDid.Core.Tests/                   # 377 unit tests
-│   ├── NetDid.Method.Key.Tests/             # 52 tests
-│   ├── NetDid.Method.Peer.Tests/            # 48 tests
-│   ├── NetDid.Method.WebVh.Tests/           # 420 tests
-│   ├── NetDid.Method.Ethr.Tests/            # 382 tests
+│   ├── NetDid.Core.Tests/                   # 844 unit tests
+│   ├── NetDid.Method.Key.Tests/             # 79 tests
+│   ├── NetDid.Method.Peer.Tests/            # 163 tests
+│   ├── NetDid.Method.WebVh.Tests/           # 766 tests
+│   ├── NetDid.Method.Ethr.Tests/            # 624 tests
 │   ├── NetDid.Method.Ethr.IntegrationTests/ # 18 tests (7 real-EVM, opt-in via NETDID_ETHR_INTEGRATION)
 │   ├── NetDid.Tests.W3CConformance/         # 233 W3C conformance tests
-│   └── NetDid.Extensions.DependencyInjection.Tests/  # 18 tests
+│   └── NetDid.Extensions.DependencyInjection.Tests/  # 28 tests
 ├── samples/
 │   ├── NetDid.Samples.DidKey/               # did:key usage examples
 │   ├── NetDid.Samples.DidPeer/              # did:peer usage examples

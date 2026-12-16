@@ -32,6 +32,7 @@ internal sealed class Numalgo2Handler
             if (string.IsNullOrEmpty(multibaseKey) || multibaseKey.Contains('.'))
                 throw new ArgumentException(
                     "A did:peer:2 key's MultibasePublicKey must be one multibase value, without '.'.");
+            multibaseKey = CompressUncompressedEcKey(multibaseKey);
 
             var prefix = keyPurpose.Purpose switch
             {
@@ -78,7 +79,12 @@ internal sealed class Numalgo2Handler
 
     public DidDocument Resolve(string did, string methodSpecificId)
     {
-        // methodSpecificId starts with "2.", skip "2."
+        // The ABNF is "did:peer:2" 1*element, with element = "." ( key / service ): every element is
+        // introduced by '.', and none is empty. Accepting another separator or an empty element gave
+        // one document several DID strings. (The ABNF allows elements in any order, so order is not
+        // checked.)
+        if (methodSpecificId.Length < 3 || methodSpecificId[1] != '.')
+            throw new FormatException("A did:peer:2 identifier is '2' followed by '.'-separated elements.");
         var body = methodSpecificId[2..];
         var segments = body.Split('.');
 
@@ -95,7 +101,8 @@ internal sealed class Numalgo2Handler
 
         foreach (var segment in segments)
         {
-            if (string.IsNullOrEmpty(segment)) continue;
+            if (segment.Length == 0)
+                throw new FormatException("A did:peer:2 element must not be empty.");
 
             var purposeChar = segment[0];
             var rest = segment[1..];
@@ -170,6 +177,10 @@ internal sealed class Numalgo2Handler
         // Validate the embedded Multikey the same way did:key and numalgo 0 do:
         // decode multibase, decode multicodec, map to KeyType, length-check, EC point-check.
         // The outer resolver distinguishes malformed key data from dependency initialization failures.
+        // The peer DID ABNF fixes transform = "z" (base58-btc); another multibase base would give
+        // one key a second DID string.
+        if (!multibaseKey.StartsWith('z'))
+            throw new FormatException("A did:peer:2 key must be base58-btc (multibase prefix 'z').");
         var decoded = Multibase.Decode(multibaseKey);
         var (codec, rawKey) = Multicodec.Decode(decoded);
         var keyType = KeyTypeExtensions.FromMulticodec(codec);
@@ -192,5 +203,42 @@ internal sealed class Numalgo2Handler
         };
         keyIndex++;
         return vm;
+    }
+
+    /// <summary>
+    /// did:peer:2 embeds EC keys as compressed SEC1, as numalgo 0 and did:key do. A signer may
+    /// advertise a valid uncompressed point in base58btc (a third-party key store can keep that
+    /// form), which resolution would refuse; re-encode it compressed. Every other value is returned
+    /// unchanged for resolution to accept or refuse.
+    /// </summary>
+    private static string CompressUncompressedEcKey(string multibaseKey)
+    {
+        // Only base58btc, the encoding the did:peer spec uses, is rewritten, so the compressed and
+        // uncompressed forms of one key give one DID. Another base is left as given, and this
+        // DID's own resolution then refuses it (DecodeKeySegment).
+        if (!multibaseKey.StartsWith('z'))
+            return multibaseKey;
+
+        KeyType keyType;
+        byte[] rawKey;
+        try
+        {
+            var (codec, key) = Multicodec.Decode(Multibase.Decode(multibaseKey));
+            keyType = KeyTypeExtensions.FromMulticodec(codec);
+            rawKey = key;
+        }
+        catch (Exception ex) when (ex is FormatException or ArgumentException)
+        {
+            return multibaseKey;
+        }
+
+        if (keyType is not (KeyType.P256 or KeyType.P384 or KeyType.P521 or KeyType.Secp256k1)
+            || rawKey is not [0x04, ..]
+            || !keyType.IsValidEcPoint(rawKey))
+            return multibaseKey;
+
+        var compressed = keyType.NormalizeToCompressed(rawKey);
+        return Multibase.Encode(
+            Multicodec.Prefix(keyType.GetMulticodec(), compressed), MultibaseEncoding.Base58Btc);
     }
 }

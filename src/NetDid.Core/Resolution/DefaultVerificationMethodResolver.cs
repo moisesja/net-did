@@ -18,7 +18,9 @@ public sealed class DefaultVerificationMethodResolver : IVerificationMethodResol
 
     /// <inheritdoc/>
     /// <remarks>
-    /// Multikey decoding propagates <see cref="FormatException"/> from NetCid. The resolver
+    /// Multikey decoding propagates <see cref="FormatException"/> from NetCid, and a Multikey that is
+    /// not base58-btc (multibase prefix <c>z</c>, Controlled Identifiers v1.0 §2.2.2) is a
+    /// <see cref="FormatException"/> too. The resolver
     /// checks key length after JWK extraction from NetCrypto. Validation of Ed25519 and
     /// X25519 keys is limited to length.
     /// </remarks>
@@ -33,11 +35,14 @@ public sealed class DefaultVerificationMethodResolver : IVerificationMethodResol
         // Try PublicKeyMultibase first (Multikey path)
         if (vm.PublicKeyMultibase is not null)
         {
+            // Controlled Identifiers v1.0 §2.2.2: every Multikey type NetDid supports is base58-btc
+            // with the header 'z'; other headers are errors. Multibase.Decode accepts every base.
+            if (!vm.PublicKeyMultibase.StartsWith('z'))
+                throw new FormatException("A Multikey public key must be base58-btc (multibase prefix 'z').");
             var decoded = Multibase.Decode(vm.PublicKeyMultibase);
             var (codec, rawKey) = Multicodec.Decode(decoded);
             var keyType = KeyTypeExtensions.FromMulticodec(codec);
-            if (!keyType.IsValidKeyLength(rawKey.Length))
-                throw new ArgumentException($"Multikey public key has an invalid length for {keyType}.");
+            RequireValidLength(keyType, rawKey, "Multikey");
 
             if (!keyType.IsValidEcPoint(rawKey))
             {
@@ -55,13 +60,22 @@ public sealed class DefaultVerificationMethodResolver : IVerificationMethodResol
         if (vm.PublicKeyJwk is not null)
         {
             var (keyType, publicKey) = JwkConverter.ExtractPublicKey(vm.PublicKeyJwk);
-            if (!keyType.IsValidKeyLength(publicKey.Length))
-                throw new ArgumentException($"JWK public key has an invalid length for {keyType}.");
+            // NetCrypto >= 2.0 rejects wrong-length keys inside ExtractPublicKey, so this call
+            // cannot fail today. It stays so the #152 contract does not rest on the dependency;
+            // the shared guard is covered through the Multikey path.
+            RequireValidLength(keyType, publicKey, "JWK");
 
             return (keyType, publicKey);
         }
 
         // BlockchainAccountId only — no extractable key
         return null;
+    }
+
+    /// <summary>The #152 length guard for every public-key representation the resolver reads.</summary>
+    private static void RequireValidLength(KeyType keyType, byte[] publicKey, string representation)
+    {
+        if (!keyType.IsValidKeyLength(publicKey.Length))
+            throw new ArgumentException($"{representation} public key has an invalid length for {keyType}.");
     }
 }

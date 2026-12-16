@@ -795,11 +795,21 @@ public class DidEthrWriteTests
     {
         var chain = new EmulatedEthereumChain(Registry);
         var owner = NewActor();
-        var blackHole = new InterceptingRpcClient(chain) { SwallowReceipts = true };
+        // The deadline fires from the test while the pipeline waits between receipt polls,
+        // after the broadcast: a wall-clock deadline raced signing and pre-flight, and cost
+        // two real seconds per run.
+        var clock = new DeferredClock(TimeSpan.FromMinutes(1));
+        var receiptPolled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blackHole = new InterceptingRpcClient(chain)
+        {
+            SwallowReceipts = true,
+            BeforeReceipt = () => receiptPolled.TrySetResult(),
+        };
         var method = MethodFor(blackHole);
-        method.WriteDeadline = TimeSpan.FromSeconds(2);
+        method.WriteDeadline = clock.Budget;
+        method.WriteTimeProvider = clock;
 
-        var act = () => method.UpdateAsync($"did:ethr:sepolia:{owner.Address}",
+        var run = method.UpdateAsync($"did:ethr:sepolia:{owner.Address}",
             new DidEthrUpdateOptions
             {
                 ControllerKey = owner.Signer,
@@ -811,8 +821,12 @@ public class DidEthrWriteTests
                     },
                 ],
             });
+        await receiptPolled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        run.IsCompleted.Should().BeFalse("the write must be waiting for a receipt");
+        clock.DeliverDeadline();
 
-        var thrown = (await act.Should().ThrowAsync<EthereumInteractionException>())
+        Func<Task> finish = () => run.WaitAsync(TimeSpan.FromSeconds(5));
+        var thrown = (await finish.Should().ThrowAsync<EthereumInteractionException>())
             .WithMessage("*write deadline*may still confirm*")
             .Which;
         thrown.Data[DidEthrMethod.LandedTransactionsKey].Should().BeOfType<string[]>()
@@ -885,6 +899,7 @@ public class DidEthrWriteTests
     private sealed class InterceptingRpcClient(EmulatedEthereumChain inner) : IEthereumRpcClient
     {
         public Func<Task>? BeforeSendRawTransaction { get; init; }
+        public Action? BeforeReceipt { get; init; }
         public bool SwallowReceipts { get; init; }
 
         public Task<string> CallAsync(string to, string data, CancellationToken ct = default)
@@ -912,8 +927,11 @@ public class DidEthrWriteTests
         }
 
         public Task<EthereumTransactionReceipt?> GetTransactionReceiptAsync(string transactionHash, CancellationToken ct = default)
-            => SwallowReceipts
+        {
+            BeforeReceipt?.Invoke();
+            return SwallowReceipts
                 ? Task.FromResult<EthereumTransactionReceipt?>(null)
                 : inner.GetTransactionReceiptAsync(transactionHash, ct);
+        }
     }
 }

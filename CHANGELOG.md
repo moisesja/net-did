@@ -7,6 +7,279 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **`Microsoft.Bcl.Cryptography` no longer resolves to 10.0.2.** NetDid 4.1.0 pulled it in at 10.0.2
+  through `Microsoft.IdentityModel.Tokens` 8.23.0. NuGet flags that version with a high-severity
+  advisory ([GHSA-jhxf-6qff-p2jg](https://github.com/advisories/GHSA-jhxf-6qff-p2jg); restore warning
+  NU1903). NetCrypto 2.0.0 depends on 10.0.16 directly, so NetDid's packages now resolve 10.0.16.
+- **A `publicKeyJwk` could name different keys for NetDid and for other consumers.**
+  Microsoft.IdentityModel's `JsonWebKey` reads JWK member names case-insensitively, and the last one
+  wins. RFC 7517 compares names exactly and says unrecognized members "MUST be ignored", so a conforming
+  consumer reads `"x"` and ignores `"X"`.
+  - A JWK with both `"x"` (key A) and `"X"` (key B) therefore resolved to key B in NetDid, so a
+    signature by B verified for that verification method, while case-sensitive consumers read key A.
+  - With `"crv":"X25519","Crv":"Ed25519"`, NetDid saw a signing key where others saw a key-agreement
+    key. A DID controller could show different keys to different verifiers.
+  - IdentityModel also recognizes some names by `ToUpperInvariant` without consuming their value:
+    `keys`, a wrong-case `priv` or `pub`, and names that upper-case onto a parameter, such as
+    `"u\u017Fe"` (the long `ſ` upper-cases to `S`). It then reads that member's nested object as top-level members, so
+    `{"x":A,"keys":{"x":B}}` resolved to key B, and `"keys":{"crv":"X25519"}` changed the key type.
+  - `DidDocumentSerializer.Deserialize` (and so did:peer:4 resolution and did:webvh state) now
+    refuses, as `JsonException`:
+    - a `publicKeyJwk` whose member names are equal ignoring case;
+    - one with a name IdentityModel recognizes but does not consume exactly (a lone `"X"` or `"KTY"`,
+      or `keys`);
+    - one with `priv` or `pub`. IdentityModel reads these AKP members (post-quantum keys such as
+      ML-DSA, which NetDid does not support) into properties NetDid neither checks nor writes, so
+      4.1.0 accepted such a JWK and dropped its key when the document was written again;
+    - one in which any parameter IdentityModel models does not read exactly as written, including a
+      JSON `null` for a parameter such as `kid`, `use`, `alg`, `x5c` or `oth`, which RFC 7517 types as
+      a string or array. This check holds whatever IdentityModel's reader does with names or
+      nesting.
+  - RFC 7517 does not require this; it is local hardening against the case-insensitive reader.
+  - A did:peer:4 document with such a JWK fails closed as `notFound`, the existing contract for an
+    undecodable did:peer:4 document.
+  - Pinned by `JwkMemberNameCaseTests` (Core and did:peer).
+- **One bad key attribute could make a did:ethr DID unresolvable.** A `did/pub/Secp256k1/.../hex`
+  attribute holding an uncompressed value that is not a point on the curve made `JwkConverter` throw
+  `CryptographicException`, which the per-attribute skip did not catch. The whole DID then resolved as
+  `internalError` instead of dropping that one verification method.
+  - Only the identity owner can write the attribute, but it outlives an ownership transfer for its
+    validity period.
+  - The entry is now skipped like any other undecodable key, and keys published next to it still
+    appear.
+  - Ed25519, X25519 and Multikey attribute values are now checked before they are base58-encoded:
+    the key length, the point for P-256, P-384, P-521 and secp256k1 (BLS12-381 is length-checked
+    only, as its point check needs the native blst library), and a known codec for Multikey. The
+    encoder is
+    quadratic in its input: a 64 KiB value took about 8 s per resolution, and a larger one could
+    exhaust the resolution deadline (`internalError`). A wrong-length key, which was published as a
+    verification method no verifier could use, is now dropped, and so is a Multikey whose codec
+    NetDid does not know. ethr-did-resolver keeps such keys, so a `#delegate-N` it lists can be
+    absent in NetDid; the numbering of the others still matches, as the counter is consumed first.
+  - A `did/pub/` name must now match ethr-did-resolver's grammar
+    (`^did\/(pub|svc)\/(\w+)(\/(\w+))?(\/(\w+))?$`, ASCII `\w`) to become a key. NetDid split the name
+    on `/` and built a key for any `did/pub/` name, such as `did/pub/Ed25519/sigAuth/x/y`, which the
+    reference resolver counts but ignores, so a controller could show a signing key to NetDid
+    verifiers that reference verifiers did not see. Such a name still consumes its `#delegate-N`
+    number, as in the reference.
+  - `UpdateAsync` with `AddAttributes` now refuses, with `ArgumentException` before any RPC, a
+    `did/pub/` attribute the resolver would not publish as a key: a name outside the grammar above,
+    or a value that is not a usable key of the named algorithm. One function decides both, so a
+    successful Update never pays gas for a key that its name or value keeps out of the resolved
+    document (PR #167 review).
+    `did/svc/` attributes already had this rule (issue #145). `RemoveAttributes` stays unrestricted,
+    so such an attribute published by another tool can still be revoked.
+  - `UpdateAsync` also refuses, before any RPC, additions (attributes, services or delegates) in the
+    same Update that sets `NewOwnerAddress` to the zero address, in any spelling the transaction
+    builder accepts (with or without `0x`): that deactivates the DID, which then
+    resolves with no keys or services, so the additions would never appear. It also refuses a
+    `Validity` under one second, which the registry, counting whole seconds, recorded as already
+    expired. Both cases used to be mined and paid for.
+  - Additions to a DID that is already deactivated are still sent: ERC-1056 lets the identity's own
+    key write to it, and they appear again only if the DID is reactivated by a later owner change.
+    The resolved document of a deactivated DID shows none of them.
+  - A key attribute the builder drops no longer adds its suite's `@context` entry (for example
+    `ed25519-2020/v1` for a 31-byte Ed25519 value): `@context` now follows the verification methods
+    actually published.
+  - Pinned by `BrickProbeTests.Secp256k1Attribute_OffTheCurve_IsSkippedNotBricking`,
+    `OkpOrMultikeyAttribute_NotAValidKey_IsDroppedWithoutEncoding`,
+    `MultikeyAttribute_UnknownCodec_IsDropped_KnownCodecIsKept`, the `PubAttribute_Name…` tests,
+    `Update_PubAttributeTheResolverWouldNotPublish_ThrowsBeforeAnyRpc` and
+    `Update_RemoveAttributes_RevokesAnOutOfGrammarAttribute`.
+- **A JSON `null` could be added to a did:webvh proof without the key.** DataProofsDotnet verifies a
+  re-serialization of its proof model, which drops a `null` member (moisesja/dataproofs-dotnet#100).
+  - So `"@context": null`, `"expires": null`, `"domain": null`, `"challenge": null`,
+    `"nonce": null` or `"previousProof": null` could be inserted into a signed controller or witness
+    proof, and NetDid still resolved the log.
+  - A conforming `eddsa-jcs-2022` verifier hashes the proof as received and rejects it.
+  - Update republished the edited proof verbatim. So anyone able to alter a served `did.jsonl` could
+    make the next NetDid-authored log unresolvable by conforming resolvers.
+  - NetDid now refuses a `null` in any of the 12 members the pipeline models: `id`, `cryptosuite`,
+    `created`, `expires`, `verificationMethod`, `proofPurpose`, `challenge`, `domain`, `nonce`,
+    `previousProof`, `@context` and `proofValue`. Data Integrity gives each a non-null type.
+  - A controller proof with one is `invalidDidLog` on resolution and `FormatException` for Update and
+    Deactivate (the existing malformed-proof contract). A witness proof with one makes
+    `did-witness.json` fail to parse, as other malformed witness proofs already do, even beside a
+    valid approval: a version that needs witnessing resolves `witnessValidationFailed`, and a
+    historical resolution's later metadata stops before the first witnessed entry.
+  - Extension members keep their `null` values, which the signature already covers.
+  - Pinned by `NullProofMemberTests`.
+- **One key had several DID strings in did:key and did:peer.** Resolution decoded any multibase base,
+  so the same key encoded in base64url (`u`), base32 (`b`, `B`) or base36 (`k`, `K`) resolved as a
+  different DID string. Code that compares DID strings (deny lists, caches, audit trails) could be
+  bypassed with such an alias.
+  - did:key v0.9 requires `invalidDid` for a header other than the one listed for the key type,
+    "so that each public key has exactly one did:key value". Every key type NetDid supports is
+    listed with `z`.
+  - The peer DID ABNF fixes `transform = "z"`.
+  - Controlled Identifiers v1.0 §2.2.2 requires `z` for every Multikey type NetDid supports.
+  - did:key, did:peer:0 and did:peer:2 keys, and the did:peer:4 long form, must now be base58-btc
+    (`z`); another base is `invalidDid`. did:peer:2 Create refuses a signer key in another base.
+  - `DefaultVerificationMethodResolver` refuses a non-`z` `publicKeyMultibase` with
+    `FormatException`, its contract for a malformed Multikey.
+  - A did:peer:2 service block must be canonical base64url without padding. `Convert` ignored the
+    unused low bits of the last character, so flipping one gave a second DID for the same document.
+  - A did:peer:2 identifier must follow its ABNF (`"did:peer:2" 1*element`, `element = "." …`): the
+    separator after `2` is `.`, and no element is empty. Resolution ignored that character and skipped
+    empty elements, so `did:peer:2..V…`, `did:peer:2xV…` and a trailing `.` were aliases. Element
+    order is not checked, because the ABNF allows any order.
+  - did:peer:2 still has spec-allowed variants at the JSON level (abbreviated or full service names,
+    member order, whitespace), so it is not one DID string per document.
+  - Pinned by `MultibaseHeaderTests` (did:key and did:peer), `CanonicalServiceBlockTests`,
+    `Numalgo2GrammarTests` and `MultikeyInAnotherBase_ThrowsFormatException`.
+
+### Changed
+
+- **Dependency upgrades: NetCrypto 2.0.0, DataProofsDotnet.Core 2.1.0, NetCid 1.7.0** (issue #165). These raise
+  the minimum versions NetDid's packages declare. NetDid's own public API is unchanged, but it
+  exposes NetCrypto types (`ISigner`, `IRecoverableDigestSigner`, `KeyType`, `KeyPair`), and
+  NetCrypto 2.0.0 is a major release that removes public types. **This is breaking for some
+  consumers, so the next NetDid release should be a major version (5.0.0).**
+  - **`NetCrypto` 1.9.1 → 2.0.0**
+    ([release notes](https://github.com/OpaqAI/crypto-dotnet/blob/v2.0.0/CHANGELOG.md)).
+    - **The alias-only key-store layer is removed:** `IKeyStore`, `InMemoryKeyStore` and
+      `KeyStoreSigner`. NetDid never used it, but its README, PRD and SECURITY.md documented it. Code
+      that used it moves to `ICapableKeyStore` (`CapableInMemoryKeyStore` for tests); NetCrypto's
+      release notes map every removed member to its replacement. `CapableInMemoryKeyStore`'s
+      `CreateSignerAsync(alias, instanceId, algorithm)` returns a `KeyInstanceSigner` bound to one key
+      instance. After an alias is deleted and re-created, a signer for the old instance throws
+      `KeyNotFoundException` instead of signing with the new key. did:webvh Update propagates that
+      exception. did:ethr reports it as `EthereumInteractionException` with the store's exception as
+      `InnerException`, and broadcasts nothing. `CreateSignerAsync` is typed `ISigner`; a secp256k1
+      `KeyInstanceSigner` (`KeyStoreAlgorithms.Es256K`) also implements `IRecoverableDigestSigner`, so
+      cast it for did:ethr. New `KeyStoreSignerTests` (did:webvh and did:ethr) and
+      `ReadmeKeyStoreExampleTests` pin this. The 15 `InMemoryKeyStoreTests`, which tested NetCrypto's
+      removed type rather than NetDid, are removed.
+    - **Update NetCrypto's dependents together.** A package compiled against NetCrypto 1.x that
+      uses a removed type fails at run time (`TypeLoadException` or `MissingMethodException`) once
+      NetDid raises NetCrypto to 2.0.0. **`DidComm.Adapters.NetDid` 1.5.1 and earlier are affected:**
+      `NetDidKeyStoreSecretsResolver` and `KeyStoreEcdhKey` take `NetCrypto.IKeyStore` and fail to
+      load. An application that uses them should stay on NetDid 4.x until a DidComm adapter built on
+      `ICapableKeyStore` is released. `DidComm.Core` 1.5.1, `ZcapLd.Core` 6.0.1 and
+      `ZcapLd.AspNetCore` 6.0.1 load against NetCrypto 2.0.0. So does DataProofsDotnet.Core 2.1.0,
+      although it was compiled against NetCrypto 1.7.1: a metadata scan of its IL found every NetCrypto
+      type and member it references in 2.0.0, with the same signature.
+    - **Resolution: EC JWK coordinates must be full width.**
+      `DefaultVerificationMethodResolver.ResolveKeyAsync` now refuses an EC JWK whose `x` or `y` is not
+      exactly the curve's coordinate width (RFC 7518 §6.2.1.2–3), as `ArgumentException`, the 4.1.0
+      (#152) contract for a malformed JWK. 4.1.0 accepted an `x` with its leading zero byte trimmed, or a
+      `y` with an extra leading zero byte, when the point was on the curve, and raised
+      `CryptographicException` for an empty coordinate. An encoder that drops leading zero bytes
+      produces such JWKs for about 1 key in 128 on P-256, P-384 and secp256k1, and about 3 keys in 4 on
+      P-521. Re-encode them with full-width coordinates, which `JwkConverter.ToPublicJwk` writes. Pinned
+      by `NetCrypto2_EcJwkCoordinateNotFullWidth_ThrowsArgumentException`, whose refused cases fail
+      against 1.9.1. A wrong-length Ed25519 or X25519 JWK still raises `ArgumentException`, but the
+      message is now NetCrypto's ("The X25519 public key cannot be 64 bytes."), because NetCrypto
+      rejects the key before the resolver's own check runs.
+    - **Signing.** `IRecoverableDigestSigner.SignDigestAsync` no longer promises RFC 6979
+      determinism; NetCrypto's own signers stay deterministic. did:ethr does not depend on it: it signs
+      each transaction once and checks that the signature recovers to the sender. It normalizes the
+      transaction signature to low-S (EIP-2); the inner ERC-1056 meta-transaction signature goes to the
+      registry's `ecrecover` as the signer returned it, as before. `KeyPairSigner.SignDigestAsync` now
+      checks that its signature recovers to its public key. A `KeyPairSigner` whose key pair's public
+      half belongs to another key therefore fails inside NetCrypto: did:ethr reports
+      `EthereumInteractionException` with a `CryptographicException` as `InnerException`, instead of its
+      own recovery-mismatch message. Nothing is broadcast either way.
+    - **If you use the `ICryptoProvider` that `AddNetDid()` registers** (through `AddNetCrypto()`),
+      `Verify` now returns `false` for a secp256k1 key in SEC1 hybrid encoding (`0x06`/`0x07`). It
+      also accepts only strict DER for P-256, P-384 and P-521 DER signatures. NetDid itself verifies
+      neither.
+    - **`AddNetDid()` registers more NetCrypto services.** Through `AddNetCrypto()` it now also
+      registers `IBbsHolderBindingProvider`, `IBbsPseudonymCustody` and `IBbsHolderBindingCustody`. The
+      two custody services resolve only once the application registers an `IBbsHolderStateStore`.
+      They are factories, so `ValidateOnBuild` still passes.
+  - **`DataProofsDotnet.Core` 1.4.0 → 2.1.0**
+    ([release notes](https://github.com/moisesja/dataproofs-dotnet/blob/v2.1.0/CHANGELOG.md)).
+    2.0.0's breaking changes and its security fix (GHSA-6fxh-mc39-94vc) are in the RDFC and
+    bbs-2023 suites, which NetDid does not register. did:webvh uses only `eddsa-jcs-2022`, and its
+    signed bytes do not change. 2.1.0's JCS suites refuse three inputs: a secured document whose
+    `@context` is `null`; proof options that carry `@context` over a document without one; and
+    options whose `@context` belongs to a disposed `JsonDocument`. NetDid signs log entries and
+    witness proofs with none of them. A did:webvh log written by DataProofsDotnet 0.1.0-preview.1
+    still verifies (`DataProofsUpgradeCompatibilityTests`), and the DIF did:webvh test vectors replay
+    with the same results as on 4.1.0. **Update every DataProofsDotnet package together:** if you
+    reference `DataProofsDotnet.Legacy`, `.Jose`, `.Rdfc`, `.Cose` or
+    `.Extensions.DependencyInjection` directly, move it to 2.1.0 as well. Adopting the first
+    DataProofsDotnet release built against NetCrypto 2.0 is tracked in issue #166.
+  - **`NetCid` 1.6.0 → 1.7.0**
+    ([release notes](https://github.com/OpaqAI/net-cid/blob/v1.7.0/CHANGELOG.md)). It adds API and
+    fixes trimming and native AOT. `JcsCanonicalizer` now canonicalizes a `JsonValue` that wraps a
+    CLR object using that value's own `JsonTypeInfo`. NetDid canonicalizes only parsed `JsonElement`
+    values, so SCIDs and entry hashes are unchanged.
+  - **Other packages.** `Microsoft.Extensions.*` 10.0.14 → 10.0.16. These stay on the 10.0 line,
+    which matches NetDid's `net10.0` target and NetCrypto's own dependency. Also
+    `Microsoft.IdentityModel.Tokens` 8.23.0 → 8.25.0 and `Microsoft.SourceLink.GitHub` 10.0.403 →
+    10.0.405. Test only: `Microsoft.NET.Test.Sdk` 18.13.0, `Microsoft.CodeAnalysis.CSharp` 5.13.0,
+    `xunit.v3.mtp-off` 4.0.4, `xunit.runner.visualstudio` 4.0.2, `coverlet.collector` 10.1.1 and
+    `Testcontainers` 4.17.0.
+- **did:webvh writes honour a cancelled token before signing.** Create, Update and Deactivate check
+  the token immediately before calling the signer and throw `OperationCanceledException` if it is
+  cancelled. Before, a Create with an already-cancelled token completed. With NetCrypto 2.0, whose
+  `KeyPairSigner` checks the token, the outcome would otherwise have depended on the signer: a custom or
+  remote `ISigner` that ignores the token now gets the same behaviour. Update and Deactivate already
+  stopped for a token cancelled before log validation, and now also stop for one cancelled after it.
+  The token is checked again at the moment the signer is called, so one cancelled during proof
+  preparation (after the earlier check) never reaches a signer that ignores it, and once more after
+  the signer returns, so a token cancelled while such a signer runs also returns no log. The write
+  still waits for that signer to finish; it does not abandon it (PR #167 review). Pinned by `WriteCancellationTests`.
+
+### Fixed
+
+- **did:webvh no longer returns a log its own resolver rejects when the signer misbehaves.** The
+  `ISigner` seam is caller-supplied, and a signer could get a successful write whose log resolved as
+  `invalidDidLog`. Examples: a signer that signs with a different key than it advertises, such as a
+  third-party key store or HSM adapter with the old alias-only semantics; a key that rotates while a
+  signature is in flight; or an advertised key that is not an Ed25519 Multikey. Now:
+  - Create, Update and Deactivate read the signer's `MultibasePublicKey` once per write and use that
+    value for everything the entry says about the key.
+  - Create, and Deactivate under pre-rotation, refuse an advertised key that is not an Ed25519 Multikey
+    with `ArgumentException` before the signer runs, applying the rule the resolver applies to
+    `updateKeys`.
+  - The cryptosuite signs through an adapter that reports that one key value, so it never calls the
+    signer's getters again.
+  - Each proof is verified under the entry's key before the log is returned. A proof that does not
+    verify, or a signature the cryptosuite cannot use, throws `CryptoVerificationException`. This
+    covers a signature that is not 64 bytes, which used to escape as DataProofsDotnet's
+    `ProofGenerationException`, and a signer that returns no signature or no task, which used to
+    escape as `NullReferenceException`.
+  did:ethr already makes the matching check by recovering the signature. Pinned by
+  `SignerProofCheckTests`.
+- **did:peer:2 Create accepts a valid uncompressed EC key.** A signer that advertises an
+  uncompressed P-256, P-384, P-521 or secp256k1 point in base58btc, a form a third-party key store
+  can keep, is now embedded as compressed SEC1, as did:peer:0 and did:key already do. Supply signer
+  keys as base58btc (multibase prefix `z`): a key in any other multibase encoding is now refused (see
+  Security, "One key had several DID strings"). Before, numalgo 2 embedded
+  the key as given and its own resolution refused it with `ArgumentException`. The compressed and
+  uncompressed forms of one key now give the same DID, and an invalid point is still refused. Pinned
+  by `Numalgo2UncompressedKeyTests`.
+- **Flaky did:ethr deadline tests.** Four tests set a short wall-clock `WriteDeadline` (25 ms to
+  2 s) and asserted evidence that exists only if signing and pre-flight finished before it fired: an
+  in-flight hash, or a confirmed receipt. Under full-suite load the deadline could fire before the
+  broadcast. `Issue109_TokenIgnoringHangingReceipt_StillCannotOutliveWriteDeadline` failed once in 9
+  full runs after the NetCrypto upgrade added a recovery check to signing, most likely this way; a
+  300 ms delay injected before signing reproduces the failure. The tests now use a shared
+  `DeferredClock` test helper. Each test waits until the write is parked at the checkpoint it names
+  (a hung or pending receipt, or a hung read-back) and then delivers the deadline, so the deadline
+  fires while that wait is pending. With the 300 ms delay injected, three of the old tests fail and
+  none of the new ones do. Two mutations that make a wait ignore the deadline after dispatch are
+  caught by the new tests. The tests are
+  `Issue109_TokenIgnoringHangingReceipt_StillCannotOutliveWriteDeadline`,
+  `Update_ReceiptNeverArrives_FailsOnTheWriteDeadline`,
+  `Issue107_InternalDeadlineWhileReceiptPending_ReportsInFlightHash` and
+  `Issue107_DeadlineIncludesNonCooperativePostWriteReadback`. Test-only change.
+
+### Documentation
+
+- README, PRD (§4, §11, §13.3 and Appendix A.3) and SECURITY.md now document NetCrypto 2.0's
+  `ICapableKeyStore`, `CapableInMemoryKeyStore` and `KeyInstanceSigner` instead of the removed
+  key-store layer. `ReadmeKeyStoreExampleTests` runs the README's "Key Store" example and fails if the
+  README's code block stops matching it. PRD §11.2 no longer lists a `FileSystemKeyStore`, which was
+  never implemented. Its source tree no longer lists crypto interfaces and an `Encoding/` folder that
+  moved to NetCrypto and NetCid in 2.0.0. The README's per-project test counts are current again.
+  Links to NetCrypto point to `github.com/OpaqAI/crypto-dotnet`.
+
 ## [4.1.0] - 2026-12-04
 
 ### Security

@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using NetCid;
 using NetCrypto;
 using NetDid.Core.Model;
@@ -11,7 +13,7 @@ namespace NetDid.Method.Ethr.Resolution;
 /// Builds a W3C DID Document from a list of ERC-1056 events.
 /// Called by DidEthrMethod.ResolveCoreAsync after collecting the event chain.
 /// </summary>
-public static class EthrDocumentBuilder
+public static partial class EthrDocumentBuilder
 {
     // Well-known @context URLs
     private const string DidV1Context       = "https://www.w3.org/ns/did/v1";
@@ -176,102 +178,27 @@ public static class EthrDocumentBuilder
             asserts.Add(rel); // veriKey and sigAuth both → assertionMethod
         }
 
-        // Attribute-based key VMs (#delegate-N)
+        // Attribute-based key VMs (#delegate-N). Every did/pub/ event consumed a counter above;
+        // TryBuildKeyMethod decides which ones become keys, the same way the write path does.
         foreach (var (counter, a) in validAttributes)
         {
-            // Parse: did/pub/{algorithm}/{purpose}/{encoding?}
-            var parts    = a.Name.Split('/');
-            var algorithm = parts.Length > 2 ? parts[2] : "unknown";
-            var purpose   = parts.Length > 3 ? parts[3] : "veriKey";
-            var vmId      = $"{did}#delegate-{counter}";
-
-            // A malformed VALUE must degrade this one entry, never the whole document.
-            // Key decoding throws for a value that is not a valid point / wrong length, and
-            // letting that escape made resolution return notFound for the entire DID —
-            // permanently, for the attribute's validity window. That also breaks interop:
-            // an attribute written by another tool that we cannot decode would erase a DID
-            // we can otherwise resolve. The authorization history stays fail-closed; this is
-            // about one entry's key material.
-            VerificationMethod? vm = null;
-            try
-            {
-                switch (algorithm)
-                {
-                case "Secp256k1":
-                    needsSecp256k1Key = true;
-                    vm = new VerificationMethod
-                    {
-                        Id           = vmId,
-                        Type         = "EcdsaSecp256k1VerificationKey2019",
-                        Controller   = new Did(did),
-                        PublicKeyJwk = JwkConverter.ToPublicJwk(KeyType.Secp256k1, a.Value),
-                    };
-                    break;
-
-                case "Ed25519":
-                    needsEd25519 = true;
-                    vm = new VerificationMethod
-                    {
-                        Id                   = vmId,
-                        Type                 = "Ed25519VerificationKey2020",
-                        Controller           = new Did(did),
-                        PublicKeyMultibase   = EncodeMultibase(a.Value, KeyType.Ed25519),
-                    };
-                    break;
-
-                case "X25519":
-                    needsX25519 = true;
-                    vm = new VerificationMethod
-                    {
-                        Id                   = vmId,
-                        Type                 = "X25519KeyAgreementKey2020",
-                        Controller           = new Did(did),
-                        PublicKeyMultibase   = EncodeMultibase(a.Value, KeyType.X25519),
-                    };
-                    break;
-
-                case "Multikey":
-                    needsMultikey = true;
-                    vm = new VerificationMethod
-                    {
-                        Id                   = vmId,
-                        Type                 = "Multikey",
-                        Controller           = new Did(did),
-                        PublicKeyMultibase   = EncodeMultibaseRaw(a.Value),
-                    };
-                    break;
-
-                default:
-                    needsHex = true;
-                    // Store raw hex in AdditionalProperties under publicKeyHex
-                    var hexDict = new Dictionary<string, System.Text.Json.JsonElement>
-                    {
-                        ["publicKeyHex"] = System.Text.Json.JsonSerializer.SerializeToElement(
-                            Convert.ToHexString(a.Value).ToLowerInvariant())
-                    };
-                    vm = new VerificationMethod
-                    {
-                        Id                   = vmId,
-                        Type                 = algorithm,
-                        Controller           = new Did(did),
-                        AdditionalProperties = hexDict,
-                    };
-                    break;
-                }
-            }
-            catch (Exception ex) when (ex is ArgumentException or FormatException
-                                       or IndexOutOfRangeException)
-            {
-                // Undecodable key material for the declared algorithm: skip this entry.
+            if (TryBuildKeyMethod(did, $"{did}#delegate-{counter}", a.Name, a.Value) is not { } key)
                 continue;
+
+            switch (key.Algorithm)
+            {
+                case "Secp256k1": needsSecp256k1Key = true; break;
+                case "Ed25519":   needsEd25519 = true; break;
+                case "X25519":    needsX25519 = true; break;
+                case "Multikey":  needsMultikey = true; break;
+                default:          needsHex = true; break;
             }
 
-            if (vm is null) continue;
-            vms.Add(vm);
-            var rel = VerificationRelationshipEntry.FromReference(vmId);
-            if (purpose == "enc")        keyAgree.Add(rel);
-            else if (purpose == "sigAuth") { auths.Add(rel); asserts.Add(rel); }
-            else                            asserts.Add(rel); // veriKey default
+            vms.Add(key.Method);
+            var rel = VerificationRelationshipEntry.FromReference(key.Method.Id);
+            if (key.Purpose == "enc")        keyAgree.Add(rel);
+            else if (key.Purpose == "sigAuth") { auths.Add(rel); asserts.Add(rel); }
+            else                               asserts.Add(rel); // veriKey default
         }
 
         // Services. As with key material above, an endpoint value we cannot represent must
@@ -333,7 +260,116 @@ public static class EthrDocumentBuilder
         return ctx;
     }
 
+    /// <summary>
+    /// The verification method a <c>did/pub/</c> attribute publishes, with its algorithm and purpose,
+    /// or null when it publishes none. The name must match ethr-did-resolver's grammar
+    /// (<c>did/pub/{algorithm}/{purpose?}/{encoding?}</c>, ASCII <c>\w</c> segments), and the value must
+    /// be a usable key of the named algorithm. The document builder and the write path
+    /// (<c>DidEthrMethod.UpdateAsync</c> with <c>AddAttributes</c>) share this, so NetDid never pays to
+    /// publish a key its own resolver then omits (PR #167 review).
+    /// </summary>
+    /// <remarks>
+    /// A malformed value degrades this one entry, never the whole document: key decoding throws for
+    /// a value that is not a valid point or has the wrong length, and letting that escape made
+    /// resolution fail for the entire DID for the attribute's validity window. An uncompressed
+    /// secp256k1 value that is not on the curve reaches here as <see cref="CryptographicException"/>
+    /// from <c>JwkConverter.ToPublicJwk</c>.
+    /// </remarks>
+    internal static (VerificationMethod Method, string Algorithm, string Purpose)? TryBuildKeyMethod(
+        string did, string vmId, string name, byte[] value)
+    {
+        var nameMatch = PubAttributeNameRegex().Match(name);
+        if (!nameMatch.Success)
+            return null;
+        var algorithm = nameMatch.Groups[1].Value;
+        var purpose   = nameMatch.Groups[2].Success ? nameMatch.Groups[2].Value : "veriKey";
+
+        try
+        {
+            var vm = algorithm switch
+            {
+                "Secp256k1" => new VerificationMethod
+                {
+                    Id           = vmId,
+                    Type         = "EcdsaSecp256k1VerificationKey2019",
+                    Controller   = new Did(did),
+                    PublicKeyJwk = JwkConverter.ToPublicJwk(KeyType.Secp256k1, value),
+                },
+                "Ed25519" => new VerificationMethod
+                {
+                    Id                 = vmId,
+                    Type               = "Ed25519VerificationKey2020",
+                    Controller         = new Did(did),
+                    PublicKeyMultibase = EncodeMultibase(RequireKey(value, KeyType.Ed25519), KeyType.Ed25519),
+                },
+                "X25519" => new VerificationMethod
+                {
+                    Id                 = vmId,
+                    Type               = "X25519KeyAgreementKey2020",
+                    Controller         = new Did(did),
+                    PublicKeyMultibase = EncodeMultibase(RequireKey(value, KeyType.X25519), KeyType.X25519),
+                },
+                "Multikey" => new VerificationMethod
+                {
+                    Id                 = vmId,
+                    Type               = "Multikey",
+                    Controller         = new Did(did),
+                    PublicKeyMultibase = EncodeMultibaseRaw(RequireMultikey(value)),
+                },
+                // Any other algorithm: the raw key as publicKeyHex.
+                _ => new VerificationMethod
+                {
+                    Id                   = vmId,
+                    Type                 = algorithm,
+                    Controller           = new Did(did),
+                    AdditionalProperties = new Dictionary<string, System.Text.Json.JsonElement>
+                    {
+                        ["publicKeyHex"] = System.Text.Json.JsonSerializer.SerializeToElement(
+                            Convert.ToHexString(value).ToLowerInvariant())
+                    },
+                },
+            };
+            return (vm, algorithm, purpose);
+        }
+        catch (Exception ex) when (ex is ArgumentException or FormatException
+                                   or IndexOutOfRangeException or CryptographicException)
+        {
+            return null;
+        }
+    }
+
+    // ethr-did-resolver: event.name.match(/^did\/(pub|svc)\/(\w+)(\/(\w+))?(\/(\w+))?$/) for the
+    // pub case: algorithm, then optional purpose and encoding. JavaScript's \w is ASCII-only.
+    [GeneratedRegex(@"^did/pub/([A-Za-z0-9_]+)(?:/([A-Za-z0-9_]+))?(?:/([A-Za-z0-9_]+))?\z")]
+    private static partial Regex PubAttributeNameRegex();
+
     // ── Multibase helpers ─────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Key bytes from an attribute must be a key of the declared type before they are encoded. The
+    /// base58 encoder is quadratic in its input, so an oversized value (a 64 KiB value takes seconds)
+    /// could otherwise exhaust the resolution deadline, and a wrong-length key is one no verifier can
+    /// use. EC points are checked too. BLS12-381 points are length-checked only, because their point
+    /// check needs the native blst library and did:ethr resolution does not otherwise depend on it.
+    /// Throws <see cref="ArgumentException"/>, which skips the entry.
+    /// </summary>
+    private static byte[] RequireKey(byte[] keyBytes, KeyType keyType)
+    {
+        if (!keyType.IsValidKeyLength(keyBytes.Length))
+            throw new ArgumentException($"The attribute is not a {keyType} public key of a valid length.");
+        if (keyType is KeyType.P256 or KeyType.P384 or KeyType.P521 or KeyType.Secp256k1
+            && !keyType.IsValidEcPoint(keyBytes))
+            throw new ArgumentException($"The attribute is not a valid {keyType} public key.");
+        return keyBytes;
+    }
+
+    /// <summary>A Multikey attribute must name a key type NetDid knows and hold a valid key of it.</summary>
+    private static byte[] RequireMultikey(byte[] multicodecPrefixedKey)
+    {
+        var (codec, keyBytes) = Multicodec.Decode(multicodecPrefixedKey);
+        RequireKey(keyBytes, KeyTypeExtensions.FromMulticodec(codec));
+        return multicodecPrefixedKey;
+    }
 
     /// <summary>
     /// Prepends the varint multicodec prefix for <paramref name="keyType"/> then

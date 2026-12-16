@@ -285,7 +285,11 @@ internal static class Erc1056TransactionBuilder
 
     private static byte[] Word(byte[] address20) => AbiEncoder.EncodeAddress(address20);
 
-    private static byte[] ParseAddress(string address, string paramName)
+    /// <summary>
+    /// The 20 bytes of an Ethereum address, with or without the <c>0x</c> prefix. Shared with the
+    /// write path's checks, so they read an address exactly as the transaction will.
+    /// </summary>
+    internal static byte[] ParseAddress(string address, string paramName)
     {
         ArgumentNullException.ThrowIfNull(address, paramName);
         var hex = address.StartsWith("0x", StringComparison.OrdinalIgnoreCase)

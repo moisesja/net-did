@@ -1049,6 +1049,20 @@ public sealed class DidEthrMethod : DidMethodBase
             throw new ArgumentException(
                 "The update must contain at least one operation.", nameof(options));
 
+        // Setting the zero owner deactivates the DID, and a deactivated DID resolves with no keys or
+        // services: additions in the same Update would be paid for and never appear (PR #167 review).
+        // Read the owner as the transaction will, as twenty bytes, so every spelling the builder
+        // accepts ("0x…", "0X…", unprefixed) is caught. It is parsed only when there are additions,
+        // so an invalid owner on its own still fails in ChangeOwner below with the same message.
+        if (newOwner is not null
+            && addServices.Count + addDelegates.Count + addAttributes.Count > 0
+            && Erc1056TransactionBuilder.ParseAddress(newOwner, "newOwner").All(b => b == 0))
+            throw new ArgumentException(
+                $"{nameof(DidEthrUpdateOptions.NewOwnerAddress)} is the zero address, which deactivates the " +
+                "DID, so additions in the same update would never appear. Use DeactivateAsync, or send the " +
+                "additions separately.",
+                nameof(options));
+
         var identifier = ParseWriteIdentifier(did);
         var identity = identifier.IdentityAddress;
 
@@ -1102,6 +1116,20 @@ public sealed class DidEthrMethod : DidMethodBase
                     "ethr-did-resolver would not resolve: the name must be did/svc/<[A-Za-z0-9_]+>, and " +
                     "the value valid UTF-8 holding an RFC 3986 URI or a JSON map or set of them " +
                     "(W3C DID Core §5.4).",
+                    "options");
+            // Likewise a did/pub/ attribute must be one the document builder publishes as a key: the
+            // same function decides both, so a successful Update never pays for a key that its name or
+            // value keeps out of the resolved
+            // document then omits (PR #167 review). Revocation stays unrestricted.
+            if (attribute.Name?.StartsWith("did/pub/", StringComparison.Ordinal) == true
+                && attribute.Value is not null
+                && EthrDocumentBuilder.TryBuildKeyMethod(did, did + "#delegate-0", attribute.Name, attribute.Value) is null)
+                throw new ArgumentException(
+                    $"{nameof(DidEthrUpdateOptions.AddAttributes)} contains a did/pub/ attribute that " +
+                    "would not resolve as a key: the name must be did/pub/<algorithm>[/<purpose>[/<encoding>]] " +
+                    "with [A-Za-z0-9_]+ segments (ethr-did-resolver's grammar), and the value a valid key " +
+                    "of that algorithm (for example a 32-byte Ed25519 key, a valid secp256k1 point, or a " +
+                    "Multikey of a key type NetDid knows).",
                     "options");
             operations.Add(Erc1056TransactionBuilder.SetAttribute(
                 identity, attribute.Name!, attribute.Value!, ValiditySeconds(attribute.Validity)));
@@ -1696,9 +1724,12 @@ public sealed class DidEthrMethod : DidMethodBase
 
     private static ulong ValiditySeconds(TimeSpan validity)
     {
-        if (validity <= TimeSpan.Zero)
+        // The registry counts whole seconds, so anything under one second is sent as 0 and the
+        // entry is expired on arrival (PR #167 review).
+        if (validity < TimeSpan.FromSeconds(1))
             throw new ArgumentException(
-                "Validity must be positive — the registry would record an already-expired entry.",
+                "Validity must be positive and at least one second — the registry counts whole seconds, " +
+                "so a shorter validity would record an already-expired entry.",
                 nameof(validity));
         return (ulong)validity.TotalSeconds;
     }
